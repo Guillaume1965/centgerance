@@ -135,6 +135,99 @@ function gerance_build_invoice_payload( $bail_id, $mois, $regul_decompte_id = 0 
 }
 
 // ============================================================
+// Helper interne : construire le payload d'une quittance (facture acquittée)
+// pour 1 bail + 1 mois, à partir des encaissements validés rapprochés.
+// Retourne null si aucun encaissement validé n'est trouvé pour la période,
+// ou si le bail / créancier est introuvable.
+// ============================================================
+
+function gerance_build_quittance_payload( $bail_id, $mois, $enc_id = 0 ) {
+    $bail = Gerance_DB::get_bail_enrichi( $bail_id );
+    if ( ! $bail ) return null;
+
+    $creancier = Gerance_Settings::all();
+    $bien      = Gerance_DB::get_row( 'biens', $bail['bien_id'] );
+    $immeuble  = $bien ? Gerance_DB::get_row( 'immeubles', $bien['immeuble_id'] ) : null;
+    $debiteur  = Gerance_DB::get_row( 'personnes', $bail['personne_id'] );
+
+    if ( $debiteur && empty( $debiteur['adresse'] ) && $immeuble ) {
+        $debiteur['adresse']     = $immeuble['adresse'];
+        $debiteur['code_postal'] = $immeuble['code_postal'] ?? '';
+        $debiteur['ville']       = $immeuble['ville'] ?? '';
+        $debiteur['pays']        = 'CH';
+    }
+
+    // Récupération des encaissements validés à rapprocher.
+    $encaissements = array();
+    if ( $enc_id ) {
+        $enc = Gerance_DB::get_row( 'encaissements', $enc_id );
+        // Sécurité : l'encaissement doit appartenir au bail et être validé.
+        if ( $enc && (int) $enc['bail_id'] === (int) $bail_id && $enc['statut'] === 'valide' ) {
+            $encaissements = array( $enc );
+            if ( ! empty( $enc['mois_concerne'] ) ) {
+                $mois = $enc['mois_concerne'];
+            }
+        }
+    } else {
+        // Tous les encaissements validés du bail pour le mois concerné.
+        $all = Gerance_DB::get_encaissements_enrichis( array(
+            'bail_id'       => $bail_id,
+            'mois_concerne' => $mois,
+            'statut'        => 'valide',
+        ) );
+        $encaissements = $all ?: array();
+    }
+
+    if ( empty( $encaissements ) ) return null;
+
+    // Agrégation des montants reçus + détail des paiements.
+    $tot_loyer = 0.0; $tot_acompte = 0.0; $tot_autres = 0.0;
+    $paiements = array();
+    $date_paiement = '';
+    foreach ( $encaissements as $e ) {
+        $tot_loyer   += (float) $e['montant_loyer'];
+        $tot_acompte += (float) $e['montant_acompte'];
+        $tot_autres  += (float) $e['montant_autres'];
+        $paiements[] = array(
+            'date'      => $e['date_ecriture'],
+            'mode'      => $e['mode'] ?? 'virement',
+            'reference' => $e['reference_bancaire'] ?? '',
+            'montant'   => (float) $e['montant_loyer'] + (float) $e['montant_acompte'] + (float) $e['montant_autres'],
+        );
+        if ( $e['date_ecriture'] > $date_paiement ) $date_paiement = $e['date_ecriture'];
+    }
+    $total = $tot_loyer + $tot_acompte + $tot_autres;
+
+    $lignes = array(
+        array( 'libelle' => 'Loyer net — ' . Gerance_QR_Bill::mois_label_public( $mois ), 'montant' => $tot_loyer ),
+        array( 'libelle' => 'Acompte de charges et accessoires',                            'montant' => $tot_acompte ),
+    );
+    if ( abs( $tot_autres ) > 0.005 ) {
+        $lignes[] = array( 'libelle' => 'Autres montants', 'montant' => $tot_autres );
+    }
+
+    // Référence d'affichage : QRR théorique du loyer (cohérente avec la facture émise).
+    $reference = Gerance_QR_Bill::format_qrr_for_display(
+        Gerance_QR_Bill::build_qrr_reference( $bail_id, $mois )
+    );
+
+    return array(
+        'bail'          => $bail,
+        'mois_concerne' => $mois,
+        'date_emission' => date( 'Y-m-d' ),
+        'creancier'     => $creancier,
+        'debiteur'      => $debiteur ?: array(),
+        'bien'          => $bien ?: array(),
+        'immeuble'      => $immeuble ?: array(),
+        'lignes'        => $lignes,
+        'total'         => $total,
+        'reference'     => $reference,
+        'paiements'     => $paiements,
+        'date_paiement' => $date_paiement ?: date( 'Y-m-d' ),
+    );
+}
+
+// ============================================================
 // Action : génération batch (plusieurs baux × plusieurs mois)
 // ============================================================
 
@@ -405,6 +498,46 @@ if ( $action === 'facture' && $id ) {
 }
 
 // ============================================================
+// Action : génération d'une quittance de loyer (facture acquittée)
+//   /gerance/loyers/quittance/{bail_id}/?mois=YYYY-MM
+//   /gerance/loyers/quittance/{bail_id}/?enc={encaissement_id}
+// ============================================================
+
+if ( $action === 'quittance' && $id ) {
+    $bail = Gerance_DB::get_bail_enrichi( $id );
+    if ( ! $bail ) {
+        Gerance_Flash::error( 'Bail introuvable.' );
+        wp_safe_redirect( $base_url );
+        exit;
+    }
+
+    $enc_id = isset( $_GET['enc'] ) ? absint( $_GET['enc'] ) : 0;
+
+    $mois = isset( $_GET['mois'] ) ? sanitize_text_field( $_GET['mois'] ) : date( 'Y-m' );
+    if ( ! preg_match( '/^\d{4}-(0[1-9]|1[0-2])$/', $mois ) ) {
+        $mois = date( 'Y-m' );
+    }
+
+    $payload = gerance_build_quittance_payload( $id, $mois, $enc_id );
+
+    if ( ! $payload ) {
+        // Pas d'encaissement validé rapproché : une quittance certifie un paiement reçu,
+        // on invite donc à saisir l'encaissement correspondant d'abord.
+        Gerance_Flash::error(
+            'Aucun encaissement validé n\'est enregistré pour ce bail sur la période '
+            . esc_html( Gerance_QR_Bill::mois_label_public( $mois ) )
+            . '. Saisissez d\'abord l\'encaissement reçu, puis rééditez la quittance.'
+        );
+        wp_safe_redirect( add_query_arg( 'bail_id', (int) $id, Gerance_Frontend::url( 'encaissements', 'nouveau' ) ) );
+        exit;
+    }
+
+    while ( ob_get_level() > 0 ) { ob_end_clean(); }
+    echo Gerance_QR_Bill::render_quittance_html( $payload );
+    exit;
+}
+
+// ============================================================
 // Liste : tous les baux actifs + actions
 // ============================================================
 
@@ -425,7 +558,7 @@ $rows = $wpdb->get_results(
     $wpdb->prepare(
         "SELECT bail_id, COUNT(*) AS nb
            FROM " . Gerance_DB::table( 'encaissements' ) . "
-          WHERE mois_concerne = %s AND statut = 'valide'
+          WHERE mois_concerne = %s AND statut = 'valide'" . Gerance_Tenant::clause() . "
           GROUP BY bail_id",
         $mois_courant
     ),
@@ -582,7 +715,7 @@ if ( ! preg_match( '/^(\d{4})-(\d{2})$/', $mois_default, $mm ) ) {
                             <th class="text-end">Acompte</th>
                             <th class="text-end">Total / mois</th>
                             <th>Régularisation</th>
-                            <th class="text-end" style="width:60px;">Voir</th>
+                            <th class="text-end" style="width:90px;">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -627,13 +760,21 @@ if ( ! preg_match( '/^(\d{4})-(\d{2})$/', $mois_default, $mm ) ) {
                                     <?php endif; ?>
                                 </td>
                                 <td class="text-end">
-                                    <a href="<?php echo esc_url( add_query_arg( 'mois', $mois_default, Gerance_Frontend::url( 'loyers', 'facture', $b['id'] ) ) ); ?>"
-                                       target="_blank"
-                                       class="btn btn-sm btn-outline-secondary <?php echo ! $has_qr_iban ? 'disabled' : ''; ?>"
-                                       <?php echo ! $has_qr_iban ? 'aria-disabled="true" tabindex="-1"' : ''; ?>
-                                       title="Voir uniquement ce bail pour le 1er mois sélectionné">
-                                        <i class="bi bi-eye"></i>
-                                    </a>
+                                    <div class="btn-group btn-group-sm" role="group">
+                                        <a href="<?php echo esc_url( add_query_arg( 'mois', $mois_default, Gerance_Frontend::url( 'loyers', 'facture', $b['id'] ) ) ); ?>"
+                                           target="_blank"
+                                           class="btn btn-sm btn-outline-secondary <?php echo ! $has_qr_iban ? 'disabled' : ''; ?>"
+                                           <?php echo ! $has_qr_iban ? 'aria-disabled="true" tabindex="-1"' : ''; ?>
+                                           title="Voir la facture QR pour le 1er mois sélectionné">
+                                            <i class="bi bi-eye"></i>
+                                        </a>
+                                        <a href="<?php echo esc_url( add_query_arg( 'mois', $mois_default, Gerance_Frontend::url( 'loyers', 'quittance', $b['id'] ) ) ); ?>"
+                                           target="_blank"
+                                           class="btn btn-sm btn-outline-success"
+                                           title="Éditer une quittance (facture acquittée) pour le 1er mois sélectionné, à partir des encaissements validés">
+                                            <i class="bi bi-receipt"></i>
+                                        </a>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

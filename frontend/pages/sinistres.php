@@ -67,9 +67,9 @@ if ( Gerance_Form::is_post() ) {
     if ( $action === 'supprimer' && $id ) {
         Gerance_Form::verify_nonce( 'delete_sinistre_' . $id, $base_url );
         global $wpdb;
-        $wpdb->delete( Gerance_DB::table( 'sinistres_courriers' ), array( 'sinistre_id' => $id ), array( '%d' ) );
-        $wpdb->delete( Gerance_DB::table( 'sinistres_pieces' ), array( 'sinistre_id' => $id ), array( '%d' ) );
-        $wpdb->delete( Gerance_DB::table( 'sinistres' ), array( 'id' => $id ), array( '%d' ) );
+        Gerance_DB::delete_where( 'sinistres_courriers', array( 'sinistre_id' => $id ) );
+        Gerance_DB::delete_where( 'sinistres_pieces', array( 'sinistre_id' => $id ) );
+        Gerance_DB::delete( 'sinistres', $id );
         Gerance_Flash::success( 'Dossier sinistre supprimé.' );
         wp_safe_redirect( $base_url );
         exit;
@@ -82,16 +82,41 @@ if ( Gerance_Form::is_post() ) {
             $up = gerance_uploads_dir();
             $sub = $up . '/sinistres/' . $id;
             if ( ! is_dir( $sub ) ) wp_mkdir_p( $sub );
-            $orig_name = sanitize_file_name( $_FILES['piece_fichier']['name'] );
-            $unique = time() . '_' . wp_generate_password( 6, false ) . '_' . $orig_name;
-            $dest = $sub . '/' . $unique;
-            if ( move_uploaded_file( $_FILES['piece_fichier']['tmp_name'], $dest ) ) {
+
+            // Utilisation de wp_handle_upload() pour passer par les sécurités WordPress
+            // (vérification MIME, anti-malware, sanitization).
+            // Redirection de l'upload vers notre sous-dossier dédié via filter.
+            if ( ! function_exists( 'wp_handle_upload' ) ) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
+            $custom_dir = function( $dirs ) use ( $sub ) {
+                $dirs['path'] = $sub;
+                $dirs['url']  = '';
+                $dirs['subdir'] = '';
+                return $dirs;
+            };
+            add_filter( 'upload_dir', $custom_dir );
+            $upload_overrides = array(
+                'test_form' => false,
+                'mimes'     => array(
+                    'pdf'  => 'application/pdf',
+                    'jpg|jpeg' => 'image/jpeg',
+                    'png'  => 'image/png',
+                    'doc'  => 'application/msword',
+                    'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                ),
+            );
+            $movefile = wp_handle_upload( $_FILES['piece_fichier'], $upload_overrides );
+            remove_filter( 'upload_dir', $custom_dir );
+
+            if ( $movefile && empty( $movefile['error'] ) ) {
+                $orig_name = sanitize_file_name( $_FILES['piece_fichier']['name'] );
                 Gerance_DB::insert( 'sinistres_pieces', array(
                     'sinistre_id'    => $id,
                     'type'           => Gerance_Form::post( 'type', 'autre' ),
                     'libelle'        => Gerance_Form::post( 'libelle', $orig_name ),
-                    'fichier_chemin' => $dest,
-                    'fichier_mime'   => $_FILES['piece_fichier']['type'] ?? '',
+                    'fichier_chemin' => $movefile['file'],
+                    'fichier_mime'   => $movefile['type'] ?? '',
                     'fichier_taille' => (int) ( $_FILES['piece_fichier']['size'] ?? 0 ),
                     'date_piece'     => Gerance_Form::post_date( 'date_piece' ) ?: date( 'Y-m-d' ),
                     'montant'        => Gerance_Form::post( 'montant' ) ? (float) Gerance_Form::post( 'montant' ) : null,
@@ -99,7 +124,8 @@ if ( Gerance_Form::is_post() ) {
                 ) );
                 Gerance_Flash::success( 'Pièce jointe ajoutée.' );
             } else {
-                Gerance_Flash::error( 'Échec du téléversement.' );
+                $err_msg = $movefile['error'] ?? 'Échec du téléversement.';
+                Gerance_Flash::error( 'Échec du téléversement : ' . esc_html( $err_msg ) );
             }
         }
         wp_safe_redirect( Gerance_Frontend::url( 'sinistres', 'modifier', $id ) . '#pieces' );
@@ -165,7 +191,7 @@ if ( Gerance_Form::is_post() ) {
             $base_ref = 'SIN-' . date( 'Ymd', strtotime( $data['date_survenance'] ?: 'now' ) );
             global $wpdb;
             $existing = (int) $wpdb->get_var( $wpdb->prepare(
-                "SELECT COUNT(*) FROM " . Gerance_DB::table( 'sinistres' ) . " WHERE reference_interne LIKE %s",
+                "SELECT COUNT(*) FROM " . Gerance_DB::table( 'sinistres' ) . " WHERE reference_interne LIKE %s" . Gerance_Tenant::clause(),
                 $base_ref . '%'
             ) );
             $data['reference_interne'] = $base_ref . '-' . str_pad( $existing + 1, 2, '0', STR_PAD_LEFT );
@@ -227,10 +253,10 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
     if ( ! $is_new ) {
         global $wpdb;
         $pieces = $wpdb->get_results( $wpdb->prepare(
-            "SELECT * FROM " . Gerance_DB::table( 'sinistres_pieces' ) . " WHERE sinistre_id = %d ORDER BY date_piece DESC, id DESC", $id
+            "SELECT * FROM " . Gerance_DB::table( 'sinistres_pieces' ) . " WHERE sinistre_id = %d" . Gerance_Tenant::clause() . " ORDER BY date_piece DESC, id DESC", $id
         ), ARRAY_A );
         $courriers = $wpdb->get_results( $wpdb->prepare(
-            "SELECT * FROM " . Gerance_DB::table( 'sinistres_courriers' ) . " WHERE sinistre_id = %d ORDER BY date_courrier DESC, id DESC", $id
+            "SELECT * FROM " . Gerance_DB::table( 'sinistres_courriers' ) . " WHERE sinistre_id = %d" . Gerance_Tenant::clause() . " ORDER BY date_courrier DESC, id DESC", $id
         ), ARRAY_A );
     }
 
@@ -681,6 +707,7 @@ $sinistres = $wpdb->get_results(
        FROM " . Gerance_DB::table( 'sinistres' ) . " s
        LEFT JOIN " . Gerance_DB::table( 'immeubles' ) . " im ON im.id = s.immeuble_id
        LEFT JOIN " . Gerance_DB::table( 'biens' ) . " b ON b.id = s.bien_id
+      WHERE " . Gerance_Tenant::cond( 's' ) . "
       ORDER BY s.date_survenance DESC, s.id DESC",
     ARRAY_A
 );
@@ -754,9 +781,3 @@ $sinistres = $wpdb->get_results(
         </div>
     </div>
 <?php endif; ?>
-
-<div class="alert alert-info small mt-3 mb-0">
-    <strong>v0.8.0 — Phase 8.0 (sinistres) :</strong> ce module permet le suivi complet d'un sinistre, de la déclaration à la clôture.
-    Les courriers types (déclaration, demande d'intervention, suivi, contestation) sont disponibles dans <strong>Lettres-types &gt; Sinistres</strong>.
-    Les pièces jointes (photos, devis, factures, expertises) sont stockées dans <code>/wp-content/uploads/gerance/sinistres/{id}/</code>.
-</div>

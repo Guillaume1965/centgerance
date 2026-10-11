@@ -13,20 +13,7 @@ $action = Gerance_Frontend::current_action();
 $id = Gerance_Frontend::current_id();
 $base_url = Gerance_Frontend::url( 'fournisseurs' );
 
-$types_fournisseur = array(
-    'eau'             => 'Eau / canalisations',
-    'electricite'     => 'Électricité',
-    'chauffage'       => 'Chauffage / mazout',
-    'gaz'             => 'Gaz',
-    'telecom'         => 'Télécom',
-    'entretien'       => 'Entretien / nettoyage',
-    'travaux'         => 'Travaux / artisan',
-    'assurance'       => 'Assurance',
-    'taxes'           => 'Taxes / commune / canton',
-    'gerance'         => 'Régie / gérance',
-    'banque'          => 'Banque',
-    'autre'           => 'Autre',
-);
+$types_fournisseur = Gerance_DB::categories_charge();
 
 // ============================================================
 // POST

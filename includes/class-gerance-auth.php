@@ -31,15 +31,29 @@ class Gerance_Auth {
             return false;
         }
 
-        // Critère d'autorisation : admin OU capability spécifique
-        if ( user_can( $user, 'administrator' ) ) {
-            return true;
+        // Critère d'autorisation : admin OU capability spécifique OU
+        // membre d'au moins un compte (v1.1.0). Le compagnon SaaS peut
+        // affiner via le filtre gerance_is_authorized.
+        $ok = user_can( $user, 'administrator' ) || user_can( $user, 'gerance_access' );
+        if ( ! $ok ) {
+            $ok = ! empty( Gerance_Tenant::memberships( $user->ID ) );
         }
-        if ( user_can( $user, 'gerance_access' ) ) {
-            return true;
+        $ok = (bool) apply_filters( 'gerance_is_authorized', $ok, $user );
+        if ( ! $ok ) {
+            return false;
         }
 
-        return false;
+        // Sans compte courant, rien n'est accessible (portail : utilisateur
+        // sans appartenance ; autonome : impossible, repli sur le compte 1).
+        return Gerance_Tenant::id() > 0;
+    }
+
+    /**
+     * L'utilisateur courant peut-il écrire dans le compte courant ?
+     * (rôle propriétaire ou collaborateur ; « lecture » = consultation seule)
+     */
+    public static function can_write() {
+        return Gerance_Tenant::can_write();
     }
 
     /**
@@ -74,5 +88,29 @@ class Gerance_Auth {
             wp_safe_redirect( self::login_url( $current_url ) );
             exit;
         }
+    }
+
+    /**
+     * Retourne le nom d'affichage de l'utilisateur connecté.
+     * Utilise le display_name WordPress, sinon le nickname, sinon le login.
+     *
+     * @return string Nom d'affichage, ou chaîne vide si non connecté.
+     */
+    public static function current_user_display_name() {
+        if ( ! is_user_logged_in() ) {
+            return '';
+        }
+        $user = wp_get_current_user();
+        if ( ! $user || ! $user->exists() ) {
+            return '';
+        }
+        // Priorité : display_name → nickname → user_login
+        if ( ! empty( $user->display_name ) ) {
+            return $user->display_name;
+        }
+        if ( ! empty( $user->nickname ) ) {
+            return $user->nickname;
+        }
+        return $user->user_login;
     }
 }

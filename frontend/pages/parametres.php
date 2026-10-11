@@ -177,6 +177,15 @@ if ( ! empty( $creancier_data['creancier_iban_qr'] ) ) {
                     (résiliation, mise en demeure, etc.).
                 </div>
             </div>
+            <div class="mb-3">
+                <label class="form-label">Note « solde de provision reporté »</label>
+                <input type="text" name="report_provision_note" maxlength="180" class="form-control"
+                       value="<?php echo esc_attr( Gerance_Settings::get( 'report_provision_note' ) ); ?>">
+                <div class="form-text">
+                    Texte explicatif affiché à côté du « solde de provision reporté » sur les décomptes et
+                    lettres de régularisation — par ex. « Chiffres 2025 reportés par Bolliger Immobilier SA ».
+                </div>
+            </div>
             <button type="submit" class="btn btn-primary">
                 <i class="bi bi-check-lg"></i> Enregistrer la localisation
             </button>

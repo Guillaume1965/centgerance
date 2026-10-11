@@ -147,6 +147,8 @@ $nb_decomptes    = Gerance_DB::count( 'decomptes' );
                         'assurances',
                         'lettres_modeles', 'lettres_historique',
                         'sinistres', 'sinistres_courriers', 'sinistres_pieces',
+                        'exercices', 'mouvements', 'postes_charges', 'postes_charges_lignes',
+                        'comptes', 'comptes_membres', 'comptes_reglages', 'journal',
                     );
                     $manquantes = array();
                     foreach ( $tables_attendues as $t ) {
@@ -201,7 +203,7 @@ $nb_decomptes    = Gerance_DB::count( 'decomptes' );
 $has_paypal = ! empty( GERANCE_DONATE_PAYPAL_URL );
 $has_twint  = ! empty( GERANCE_DONATE_TWINT_QR_URL );
 $has_page   = ! empty( GERANCE_DONATE_PAGE_URL );
-if ( $has_paypal || $has_twint || $has_page ) :
+if ( apply_filters( 'gerance_show_dons', $has_paypal || $has_twint || $has_page ) ) : // v1.2.0 — démo et portail masquent le bloc
 ?>
 <div class="alert alert-light border d-flex align-items-center justify-content-between small mt-4 mb-0" role="alert">
     <span>

@@ -180,7 +180,7 @@ if ( Gerance_Form::is_post() && $action === 'download' ) {
            INNER JOIN $tba ba ON ba.id = e.bail_id
            INNER JOIN $tb b ON b.id = ba.bien_id
            LEFT JOIN $tp p ON p.id = ba.personne_id
-          WHERE b.immeuble_id = %d
+          WHERE b.immeuble_id = %d" . Gerance_Tenant::clause( 'e' ) . "
             AND e.date_ecriture BETWEEN %s AND %s
           ORDER BY e.date_ecriture ASC, e.id ASC", $immeuble_id, $date_debut, $date_fin
     ), ARRAY_A );
@@ -230,13 +230,13 @@ if ( Gerance_Form::is_post() && $action === 'download' ) {
         "SELECT f.*, fo.raison_sociale AS fournisseur_nom, fo.type AS fournisseur_type
            FROM $tf f
            LEFT JOIN $tfo fo ON fo.id = f.fournisseur_id
-          WHERE f.date_facture BETWEEN %s AND %s
+          WHERE f.date_facture BETWEEN %s AND %s" . Gerance_Tenant::clause( 'f' ) . "
             AND (
                 f.immeuble_id = %d
                 OR EXISTS (
                     SELECT 1 FROM $tfi i
                     LEFT JOIN " . Gerance_DB::table( 'cles_repartition' ) . " c ON c.id = i.cle_repartition_id
-                    WHERE i.facture_id = f.id AND c.immeuble_id = %d
+                    WHERE i.facture_id = f.id AND c.immeuble_id = %d" . Gerance_Tenant::clause( 'i' ) . "
                 )
             )
           ORDER BY f.date_facture ASC, f.id ASC", $date_debut, $date_fin, $immeuble_id, $immeuble_id

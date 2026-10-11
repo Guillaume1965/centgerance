@@ -153,6 +153,7 @@ if ( $action === 'preview' ) {
            FROM " . Gerance_DB::table( 'baux' ) . " ba
            LEFT JOIN " . Gerance_DB::table( 'biens' ) . " b ON b.id = ba.bien_id
            LEFT JOIN " . Gerance_DB::table( 'personnes' ) . " p ON p.id = ba.personne_id
+          WHERE " . Gerance_Tenant::cond( 'ba' ) . "
           ORDER BY p.nom ASC, p.prenom ASC", ARRAY_A );
 
     $meta = $stored['meta'];

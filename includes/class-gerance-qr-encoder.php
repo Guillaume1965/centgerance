@@ -321,7 +321,7 @@ class Gerance_QR_Encoder {
             }
             $g = $new;
         }
-        return $g;
+        return array_reverse( $g );
     }
 
     /**
@@ -336,8 +336,9 @@ class Gerance_QR_Encoder {
         for ( $i = 0; $i < $data_len; $i++ ) {
             $coef = $buf[ $i ];
             if ( $coef !== 0 ) {
-                foreach ( $gen as $j => $g_coef ) {
-                    $buf[ $i + $j ] ^= self::gf_mul( $g_coef, $coef );
+                // gen[0] = 1 (leading), skip
+                for ( $j = 1; $j <= $ec_len; $j++ ) {
+                    $buf[ $i + $j ] ^= self::gf_mul( $gen[ $j ], $coef );
                 }
             }
         }
@@ -706,15 +707,17 @@ class Gerance_QR_Encoder {
 
     private static function place_format_info( &$matrix, $size, $mask ) {
         $bits = self::$format_info_M[ $mask ];
-        // 15 bits, MSB first
+        // ISO/IEC 18004:2015 §7.9.2 : placement LSB-first.
+        // S0 (LSB) en (0,8) côté vertical et en (size-1,8) côté horizontal,
+        // S14 (MSB) en (8,0) côté vertical et en (8,size-1) côté horizontal.
         for ( $i = 0; $i < 15; $i++ ) {
-            $bit = ( $bits >> ( 14 - $i ) ) & 1;
-            // Position 1 : autour du finder top-left
-            // bits 0-5 → col 8, rows 0,1,2,3,4,5
-            // bit 6 → col 8, row 7
-            // bit 7 → col 8, row 8
-            // bit 8 → col 7, row 8
-            // bits 9-14 → cols 5,4,3,2,1,0, row 8
+            $bit = ( $bits >> $i ) & 1;
+            // Position 1 (autour finder top-left) — bit S_i en :
+            //   i=0..5  → ligne i, col 8
+            //   i=6     → ligne 7, col 8 (skip timing ligne 6)
+            //   i=7     → ligne 8, col 8
+            //   i=8     → ligne 8, col 7 (skip timing col 6)
+            //   i=9..14 → ligne 8, col 14-i (soit 5,4,3,2,1,0)
             $r1 = $c1 = null;
             if ( $i < 6 ) { $r1 = $i; $c1 = 8; }
             elseif ( $i === 6 ) { $r1 = 7; $c1 = 8; }
@@ -723,13 +726,13 @@ class Gerance_QR_Encoder {
             else { $r1 = 8; $c1 = 14 - $i; }
             $matrix[ $r1 ][ $c1 ] = $bit;
 
-            // Position 2 : autour des finders bottom-left et top-right
+            // Position 2 (autour finders bottom-left + top-right) — bit S_i en :
+            //   i=0..7  → ligne 8, col size-1-i (ligne horizontale TR, de la droite vers le centre)
+            //   i=8..14 → ligne size-15+i, col 8 (col verticale BL, du haut vers le bas)
             $r2 = $c2 = null;
             if ( $i < 8 ) {
-                // bits 0-7 → col size-1-i, row 8
                 $r2 = 8; $c2 = $size - 1 - $i;
             } else {
-                // bits 8-14 → col 8, row size-15+i
                 $r2 = $size - 15 + $i; $c2 = 8;
             }
             $matrix[ $r2 ][ $c2 ] = $bit;
@@ -738,13 +741,15 @@ class Gerance_QR_Encoder {
 
     private static function place_version_info( &$matrix, $size, $version ) {
         $bits = self::$version_info[ $version ];
-        // 18 bits dans 2 zones 6x3
+        // ISO/IEC 18004:2015 §7.10 : 18 bits LSB-first dans 2 zones 6x3.
+        // Bit S0 (LSB) en (0, size-11), bit S17 (MSB) en (5, size-9) pour zone 1 ;
+        // zone 2 = transposée (reflet diagonal).
         for ( $i = 0; $i < 18; $i++ ) {
-            $bit = ( $bits >> ( 17 - $i ) ) & 1;
+            $bit = ( $bits >> $i ) & 1;
             $r1 = intdiv( $i, 3 );
             $c1 = $size - 11 + ( $i % 3 );
             $matrix[ $r1 ][ $c1 ] = $bit;
-            // Reflet
+            // Reflet diagonal
             $matrix[ $c1 ][ $r1 ] = $bit;
         }
     }

@@ -93,14 +93,33 @@ function gerance_factures_handle_upload( $facture_id, &$flash_msg = '' ) {
         // .htaccess pour bloquer l'accès direct au dossier
         @file_put_contents( gerance_uploads_dir() . 'factures/.htaccess', "Order deny,allow\nDeny from all\n" );
     }
-    $filename = 'facture-' . (int) $facture_id . '-' . time() . '.pdf';
-    $full_path = $dir . $filename;
-    if ( ! move_uploaded_file( $_FILES['scan_pdf']['tmp_name'], $full_path ) ) {
-        $flash_msg = 'Erreur de stockage du fichier.';
+
+    // Utilisation de wp_handle_upload() pour passer par les sécurités WordPress.
+    if ( ! function_exists( 'wp_handle_upload' ) ) {
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+    }
+    $custom_dir = function( $dirs ) use ( $dir ) {
+        $dirs['path'] = rtrim( $dir, '/' );
+        $dirs['url']  = '';
+        $dirs['subdir'] = '';
+        return $dirs;
+    };
+    add_filter( 'upload_dir', $custom_dir );
+    $upload_overrides = array(
+        'test_form' => false,
+        'mimes'     => array( 'pdf' => 'application/pdf' ),
+    );
+    $movefile = wp_handle_upload( $_FILES['scan_pdf'], $upload_overrides );
+    remove_filter( 'upload_dir', $custom_dir );
+
+    if ( ! $movefile || ! empty( $movefile['error'] ) ) {
+        $flash_msg = 'Erreur de stockage du fichier : ' . ( $movefile['error'] ?? 'erreur inconnue' );
         return null;
     }
-    // Chemin relatif à gerance_uploads_dir
-    return 'factures/' . $year . '/' . $month . '/' . $filename;
+    // Renvoi du chemin relatif à gerance_uploads_dir
+    $full_path = $movefile['file'];
+    $relative_path = ltrim( str_replace( gerance_uploads_dir(), '', $full_path ), '/' );
+    return $relative_path;
 }
 
 // ============================================================
@@ -145,9 +164,18 @@ if ( Gerance_Form::is_post() ) {
             'montant_ht'     => Gerance_Form::post_decimal( 'montant_ht' ),
             'tva_taux'       => Gerance_Form::post_decimal( 'tva_taux' ),
             'montant_ttc'    => Gerance_Form::post_decimal( 'montant_ttc' ),
+            'categorie'      => Gerance_Form::post( 'categorie' ),
             'statut'         => Gerance_Form::post( 'statut', 'en_attente' ),
             'notes'          => Gerance_Form::post_textarea( 'notes' ),
         );
+        // Catégorie laissée vide : on hérite du type du fournisseur (comportement
+        // par défaut historique), tout en autorisant une catégorie propre à la facture.
+        if ( empty( $data['categorie'] ) && ! empty( $data['fournisseur_id'] ) ) {
+            $fo = Gerance_DB::get_row( 'fournisseurs', (int) $data['fournisseur_id'] );
+            if ( $fo && ! empty( $fo['type'] ) ) {
+                $data['categorie'] = $fo['type'];
+            }
+        }
         // Nullifier les champs vides optionnels
         if ( empty( $data['immeuble_id'] ) ) $data['immeuble_id'] = null;
         if ( empty( $data['bien_id'] ) )     $data['bien_id'] = null;
@@ -165,11 +193,17 @@ if ( Gerance_Form::is_post() ) {
             $pct_clean = str_replace( array( ',', "'", ' ', "\xc2\xa0" ), array( '.', '', '', '' ), (string) $pct_raw );
             $pct = ( $pct_clean === '' ) ? 0.0 : (float) $pct_clean;
             if ( $libelle === '' && $pct <= 0 ) continue; // ligne vide ignorée
+            $pd_raw = isset( $row['periode_debut'] ) ? sanitize_text_field( wp_unslash( $row['periode_debut'] ) ) : '';
+            $pf_raw = isset( $row['periode_fin'] )   ? sanitize_text_field( wp_unslash( $row['periode_fin'] ) )   : '';
+            $pd = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $pd_raw ) ? $pd_raw : '';
+            $pf = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $pf_raw ) ? $pf_raw : '';
             $imp = array(
                 'libelle'        => $libelle,
                 'pourcentage'    => $pct,
                 'recuperable'    => ! empty( $row['recuperable'] ) ? 1 : 0,
                 'cle_repartition_id' => ! empty( $row['cle_repartition_id'] ) ? (int) $row['cle_repartition_id'] : null,
+                'periode_debut'  => $pd,
+                'periode_fin'    => $pf,
             );
             $imp['montant_calcule'] = round( ( $pct / 100.0 ) * (float) $data['montant_ttc'], 2 );
             $imputations[] = $imp;
@@ -256,6 +290,7 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
             'montant_ht'     => '',
             'tva_taux'       => '',
             'montant_ttc'    => '',
+            'categorie'      => '',
             'statut'         => 'en_attente',
             'notes'          => '',
             'scan_path'      => '',
@@ -310,8 +345,24 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
         </a>
     </div>
 
-    <?php if ( ! empty( $errors ) ) : ?>
-        <div class="alert alert-danger">Le formulaire contient des erreurs. Vérifiez les champs ci-dessous.</div>
+    <?php if ( ! empty( $errors ) ) :
+        // Les erreurs de lignes d'imputation (clés « imp_… ») n'ont pas d'ancrage
+        // inline dédié : on les liste explicitement pour qu'elles soient visibles.
+        $imp_msgs = array();
+        foreach ( $errors as $k => $m ) {
+            if ( strpos( (string) $k, 'imp_' ) === 0 ) $imp_msgs[] = $m;
+        }
+    ?>
+        <div class="alert alert-danger">
+            <div>Le formulaire contient des erreurs. Vérifiez les champs signalés ci-dessous.</div>
+            <?php if ( $imp_msgs ) : ?>
+                <ul class="mb-0 mt-2">
+                    <?php foreach ( $imp_msgs as $m ) : ?>
+                        <li><?php echo esc_html( $m ); ?></li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+        </div>
     <?php endif; ?>
 
     <form method="post" action="<?php echo esc_url( $form_url ); ?>" class="gerance-form" enctype="multipart/form-data">
@@ -323,17 +374,31 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label">Fournisseur <span class="text-danger">*</span></label>
-                        <select name="fournisseur_id" required
+                        <select name="fournisseur_id" id="facture-fournisseur" required
                                 class="form-select <?php echo Gerance_Form::field_class( $errors, 'fournisseur_id', '' ); ?>">
                             <option value="">— Sélectionner —</option>
                             <?php foreach ( $fournisseurs as $f ) : ?>
                                 <option value="<?php echo (int) $f['id']; ?>"
+                                    data-type="<?php echo esc_attr( $f['type'] ?? '' ); ?>"
                                     <?php echo Gerance_Form::selected( $f['id'], $entity['fournisseur_id'] ); ?>>
                                     <?php echo esc_html( $f['raison_sociale'] ); ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
                         <?php Gerance_Form::field_error( $errors, 'fournisseur_id' ); ?>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">Catégorie de charge</label>
+                        <select name="categorie" id="facture-categorie" class="form-select">
+                            <option value="">— Automatique (type du fournisseur) —</option>
+                            <?php foreach ( Gerance_DB::categories_charge() as $val => $lab ) : ?>
+                                <option value="<?php echo esc_attr( $val ); ?>"
+                                    <?php echo Gerance_Form::selected( $val, $entity['categorie'] ?? '' ); ?>>
+                                    <?php echo esc_html( $lab ); ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <div class="form-text">Nature réelle de la dépense (un fournisseur multi-fluides comme Viteos peut relever de l'eau, du gaz, de l'électricité selon la facture). Si laissée sur « Automatique », le type du fournisseur est repris.</div>
                     </div>
                     <div class="col-md-3">
                         <label class="form-label">N° facture</label>
@@ -445,11 +510,13 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                 <table class="table mb-0 gerance-imp-table">
                     <thead>
                         <tr>
-                            <th style="width:35%;">Libellé</th>
-                            <th style="width:12%;" class="text-end">%</th>
-                            <th style="width:15%;" class="text-end">Montant</th>
-                            <th style="width:13%;" class="text-center">Récup.</th>
-                            <th style="width:20%;">Clé de répartition</th>
+                            <th style="width:22%;">Libellé</th>
+                            <th style="width:8%;" class="text-end">%</th>
+                            <th style="width:10%;" class="text-end">Montant</th>
+                            <th style="width:8%;" class="text-center">Récup.</th>
+                            <th style="width:17%;">Clé de répartition</th>
+                            <th style="width:15%;" class="text-center" title="Charge de flux : période de consommation couverte. Laisser vide pour une charge ponctuelle (rattachée à la date de facture).">Couverture — début</th>
+                            <th style="width:15%;" class="text-center">Couverture — fin</th>
                             <th style="width:5%;"></th>
                         </tr>
                     </thead>
@@ -470,12 +537,15 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                             $pct = (float) ( $imp['pourcentage'] ?? 0 );
                             $pct_disp = $pct > 0 ? rtrim( rtrim( number_format( $pct, 4, '.', '' ), '0' ), '.' ) : '';
                             if ( $pct_disp === '' ) $pct_disp = '0';
+                            $err_libelle = isset( $errors[ 'imp_' . $i . '_libelle' ] );
+                            $err_pct     = isset( $errors[ 'imp_' . $i . '_pourcentage' ] );
+                            $err_periode = isset( $errors[ 'imp_' . $i . '_periode' ] );
                         ?>
                             <tr class="gerance-imp-row">
                                 <td>
                                     <input type="text" name="imp[<?php echo $i; ?>][libelle]"
                                            value="<?php echo esc_attr( $imp['libelle'] ?? '' ); ?>"
-                                           class="form-control form-control-sm"
+                                           class="form-control form-control-sm<?php echo $err_libelle ? ' is-invalid' : ''; ?>"
                                            placeholder="Ex. Part charges">
                                 </td>
                                 <td>
@@ -483,7 +553,7 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                                         <input type="text" inputmode="decimal"
                                                name="imp[<?php echo $i; ?>][pourcentage]"
                                                value="<?php echo esc_attr( $pct_disp ); ?>"
-                                               class="form-control text-end gerance-imp-pct">
+                                               class="form-control text-end gerance-imp-pct<?php echo $err_pct ? ' is-invalid' : ''; ?>">
                                         <span class="input-group-text">%</span>
                                     </div>
                                 </td>
@@ -508,6 +578,16 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                                         <?php endforeach; ?>
                                     </select>
                                 </td>
+                                <td>
+                                    <input type="date" name="imp[<?php echo $i; ?>][periode_debut]"
+                                           value="<?php echo esc_attr( $imp['periode_debut'] ?? '' ); ?>"
+                                           class="form-control form-control-sm<?php echo $err_periode ? ' is-invalid' : ''; ?>">
+                                </td>
+                                <td>
+                                    <input type="date" name="imp[<?php echo $i; ?>][periode_fin]"
+                                           value="<?php echo esc_attr( $imp['periode_fin'] ?? '' ); ?>"
+                                           class="form-control form-control-sm<?php echo $err_periode ? ' is-invalid' : ''; ?>">
+                                </td>
                                 <td class="text-center align-middle">
                                     <button type="button" class="btn btn-sm btn-outline-danger gerance-imp-remove" title="Supprimer cette ligne">
                                         <i class="bi bi-x-lg"></i>
@@ -524,6 +604,9 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                     <small class="text-muted ms-2">
                         Libellé descriptif. Récupérable = à refacturer aux locataires via décompte annuel.
                         Clé de répartition = pour ventiler ce montant entre biens lors du décompte.
+                        <strong>Couverture</strong> = période de consommation d'une charge de flux (eau, gaz, électricité) :
+                        la charge est alors répartie <em>prorata temporis</em> entre tous les décomptes que la période
+                        chevauche. Laisser vide pour une charge ponctuelle (rattachée à la date de facture).
                     </small>
                 </div>
             </div>
@@ -587,6 +670,24 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
     <?php endif; ?>
 
     <script>
+    (function(){
+        // Suggestion de catégorie depuis le type du fournisseur.
+        // Ne s'applique que si la catégorie est encore sur « Automatique »
+        // (valeur vide) : un choix manuel n'est jamais écrasé.
+        var fSel = document.getElementById('facture-fournisseur');
+        var cSel = document.getElementById('facture-categorie');
+        if (fSel && cSel) {
+            fSel.addEventListener('change', function(){
+                if (cSel.value !== '') return; // choix manuel préservé
+                var opt = fSel.options[fSel.selectedIndex];
+                var type = opt ? (opt.getAttribute('data-type') || '') : '';
+                if (type) {
+                    var has = Array.prototype.some.call(cSel.options, function(o){ return o.value === type; });
+                    if (has) cSel.value = type;
+                }
+            });
+        }
+    })();
     (function(){
         var tbody = document.getElementById('fact-imp-tbody');
         var addBtn = document.getElementById('fact-imp-add');
@@ -669,6 +770,8 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
                 '<td class="text-center align-middle">' +
                 '  <input type="checkbox" name="imp[' + i + '][recuperable]" value="1" class="form-check-input"></td>' +
                 '<td><select name="imp[' + i + '][cle_repartition_id]" class="form-select form-select-sm">' + clesOptions + '</select></td>' +
+                '<td><input type="date" name="imp[' + i + '][periode_debut]" class="form-control form-control-sm"></td>' +
+                '<td><input type="date" name="imp[' + i + '][periode_fin]" class="form-control form-control-sm"></td>' +
                 '<td class="text-center align-middle"><button type="button" class="btn btn-sm btn-outline-danger gerance-imp-remove"><i class="bi bi-x-lg"></i></button></td>';
             tbody.appendChild(tr);
             attachRowEvents(tr);
@@ -725,7 +828,7 @@ $totaux       = Gerance_DB::totaux_factures( $filtres );
 // Années disponibles
 global $wpdb;
 $annees_dispo = $wpdb->get_col(
-    "SELECT DISTINCT YEAR(date_facture) AS y FROM " . Gerance_DB::table( 'factures' ) . " ORDER BY y DESC"
+    "SELECT DISTINCT YEAR(date_facture) AS y FROM " . Gerance_DB::table( 'factures' ) . " WHERE " . Gerance_Tenant::cond() . " ORDER BY y DESC"
 );
 
 // Comptage par statut
@@ -886,6 +989,13 @@ foreach ( array_keys( $statuts_facture ) as $s ) {
                                 <a href="<?php echo esc_url( Gerance_Frontend::url( 'factures', 'modifier', $f['id'] ) ); ?>">
                                     <strong><?php echo esc_html( $f['fournisseur_nom'] ?? '—' ); ?></strong>
                                 </a>
+                                <?php
+                                    $cat_key = ! empty( $f['categorie'] ) ? $f['categorie'] : ( $f['fournisseur_type'] ?? '' );
+                                    if ( $cat_key ) :
+                                        $cat_labels = Gerance_DB::categories_charge();
+                                ?>
+                                    <span class="badge bg-light text-dark border ms-1"><?php echo esc_html( $cat_labels[ $cat_key ] ?? $cat_key ); ?></span>
+                                <?php endif; ?>
                                 <?php if ( ! empty( $f['notes'] ) ) : ?>
                                     <div class="text-muted small">
                                         <?php echo esc_html( wp_trim_words( $f['notes'], 10, '…' ) ); ?>

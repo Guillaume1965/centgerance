@@ -3,7 +3,7 @@
  * Plugin Name: 100gérance
  * Plugin URI: https://100gerance.com/
  * Description: Gestion immobilière pour les propriétaires suisses qui se passent de régie : immeubles, biens, baux, encaissements, QR-factures, décomptes annuels, lettres-types conformes au droit suisse, sinistres, génération de baux libres. 100gérance = sans gérance.
- * Version: 1.0.0
+ * Version:     1.2.0
  * Author: Guillaume Leroyer
  * Author URI: https://leroyer.net/
  * Text Domain: centgerance
@@ -37,12 +37,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 // Constantes du plugin
 // ============================================================
 
-define( 'GERANCE_VERSION', '1.0.0' );
+define( 'GERANCE_VERSION', '1.2.0' );
 define( 'GERANCE_PLUGIN_FILE', __FILE__ );
 define( 'GERANCE_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'GERANCE_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'GERANCE_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
-define( 'GERANCE_DB_VERSION', '1.0.0' );
+define( 'GERANCE_DB_VERSION', '1.1.0' );
 
 // Préfixe des tables MySQL : {wp_prefix}gerance_
 // Modifiable via la constante GERANCE_TABLE_NAMESPACE dans wp-config.php
@@ -86,6 +86,7 @@ if ( ! defined( 'GERANCE_DONATE_PAGE_URL' ) ) {
 // Chargement des classes
 // ============================================================
 
+require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-tenant.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-installer.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-auth.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-db.php';
@@ -100,7 +101,9 @@ require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-camt053-parser.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-xlsx-writer.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-lettre-engine.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-bail-generator.php';
+require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-ordre-permanent.php';
 require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-frontend.php';
+require_once GERANCE_PLUGIN_DIR . 'includes/class-gerance-demo.php';
 
 // ============================================================
 // Hooks d'activation / désactivation
@@ -121,6 +124,9 @@ function gerance_init() {
 
     // Initialisation du frontend (routage + rendu)
     Gerance_Frontend::get_instance();
+
+    // v1.2.0 — mode démonstration (site de démo public, reset nocturne)
+    Gerance_Demo::boot();
 }
 
 // ============================================================
@@ -128,9 +134,10 @@ function gerance_init() {
 // ============================================================
 
 /**
- * Retourne le chemin du dossier d'uploads dédié au plugin.
+ * Racine des uploads du plugin (tous comptes) : uploads/gerance/.
+ * Réservée à l'installeur et aux migrations.
  */
-function gerance_uploads_dir() {
+function gerance_uploads_base_dir() {
     $upload = wp_upload_dir();
     $dir = trailingslashit( $upload['basedir'] ) . 'gerance/';
     if ( ! file_exists( $dir ) ) {
@@ -140,11 +147,28 @@ function gerance_uploads_dir() {
 }
 
 /**
- * Retourne l'URL du dossier d'uploads dédié au plugin.
+ * Dossier d'uploads DU COMPTE COURANT : uploads/gerance/c{compte_id}/.
+ * v1.1.0 — chaque compte a son arborescence ; aucun fichier n'est servi
+ * directement par le serveur web (.htaccess), seulement via les pages du
+ * plugin après contrôle d'appartenance.
  */
-function gerance_uploads_url() {
+function gerance_uploads_dir( $compte_id = null ) {
+    $compte_id = $compte_id === null ? Gerance_Tenant::id() : (int) $compte_id;
+    $dir = gerance_uploads_base_dir() . 'c' . (int) $compte_id . '/';
+    if ( ! file_exists( $dir ) ) {
+        wp_mkdir_p( $dir );
+    }
+    return $dir;
+}
+
+/**
+ * URL du dossier d'uploads du compte courant. Conservée pour compatibilité :
+ * l'accès direct est refusé par .htaccess depuis 1.1.0.
+ */
+function gerance_uploads_url( $compte_id = null ) {
+    $compte_id = $compte_id === null ? Gerance_Tenant::id() : (int) $compte_id;
     $upload = wp_upload_dir();
-    return trailingslashit( $upload['baseurl'] ) . 'gerance/';
+    return trailingslashit( $upload['baseurl'] ) . 'gerance/c' . (int) $compte_id . '/';
 }
 
 /**

@@ -42,11 +42,20 @@ $tables = array(
     'baux',
     'cles_repartition_lignes',
     'cles_repartition',
+    'postes_charges_lignes',
+    'postes_charges',
     'fournisseurs',
     'personnes',
     'biens',
     'immeubles',
     'assurances',
+    'exercices',
+    'mouvements',
+    // v1.1.0
+    'comptes_reglages',
+    'comptes_membres',
+    'comptes',
+    'journal',
 );
 
 foreach ( $tables as $t ) {
@@ -56,6 +65,7 @@ foreach ( $tables as $t ) {
 // Options du plugin
 delete_option( 'gerance_db_version' );
 delete_option( 'gerance_confirm_purge_on_uninstall' );
+delete_option( 'gerance_reglages_migres' );
 
 // Options de configuration créancier
 delete_option( 'gerance_creancier_nom' );

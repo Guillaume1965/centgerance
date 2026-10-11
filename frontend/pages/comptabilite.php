@@ -45,20 +45,7 @@ if ( $f_immeuble ) {
 }
 
 // Labels & helpers UI
-$types_fournisseur_labels = array(
-    'eau'         => 'Eau / canalisations',
-    'electricite' => 'Électricité',
-    'chauffage'   => 'Chauffage / mazout',
-    'gaz'         => 'Gaz',
-    'telecom'     => 'Télécom',
-    'entretien'   => 'Entretien / nettoyage',
-    'travaux'     => 'Travaux / artisan',
-    'assurance'   => 'Assurance',
-    'taxes'       => 'Taxes / commune / canton',
-    'gerance'     => 'Régie / gérance',
-    'banque'      => 'Banque',
-    'autre'       => 'Autre',
-);
+$types_fournisseur_labels = Gerance_DB::categories_charge();
 $statuts_paiement_labels = array(
     'a_jour'         => array( 'label' => 'À jour',          'cls' => 'bg-success' ),
     'avance'         => array( 'label' => 'Avance',          'cls' => 'bg-info' ),
@@ -149,6 +136,12 @@ $statuts_paiement_labels = array(
                                 <td class="text-end"><?php echo number_format( $exploitation['recettes_autres'], 2, ',', "\xc2\xa0" ); ?></td>
                             </tr>
                         <?php endif; ?>
+                        <?php if ( ! empty( $exploitation['produits_divers'] ) ) : ?>
+                            <tr>
+                                <td>Produits divers <small class="text-muted">(mouvements de gestion)</small></td>
+                                <td class="text-end"><?php echo number_format( $exploitation['produits_divers'], 2, ',', "\xc2\xa0" ); ?></td>
+                            </tr>
+                        <?php endif; ?>
                         <tr class="table-light fw-bold">
                             <td>Total recettes</td>
                             <td class="text-end text-success"><?php echo number_format( $exploitation['recettes_total'], 2, ',', "\xc2\xa0" ); ?> CHF</td>
@@ -159,7 +152,7 @@ $statuts_paiement_labels = array(
 
             <!-- CHARGES -->
             <div class="col-md-6">
-                <h5 class="text-danger mb-2"><i class="bi bi-arrow-up-circle"></i> Charges (factures payées)</h5>
+                <h5 class="text-danger mb-2"><i class="bi bi-arrow-up-circle"></i> Charges</h5>
                 <table class="table table-sm">
                     <tbody>
                         <tr>
@@ -170,6 +163,12 @@ $statuts_paiement_labels = array(
                             <td>Charges non récupérables <small class="text-muted">(à charge propriétaire)</small></td>
                             <td class="text-end fw-bold"><?php echo number_format( $exploitation['charges_non_recuperables'], 2, ',', "\xc2\xa0" ); ?></td>
                         </tr>
+                        <?php if ( ! empty( $exploitation['charges_diverses'] ) ) : ?>
+                            <tr>
+                                <td><small class="text-muted ps-3">dont charges diverses (mouvements de gestion)</small></td>
+                                <td class="text-end"><small class="text-muted"><?php echo number_format( $exploitation['charges_diverses'], 2, ',', "\xc2\xa0" ); ?></small></td>
+                            </tr>
+                        <?php endif; ?>
                         <tr class="table-light fw-bold">
                             <td>Total charges</td>
                             <td class="text-end text-danger"><?php echo number_format( $exploitation['charges_total'], 2, ',', "\xc2\xa0" ); ?> CHF</td>
@@ -193,6 +192,26 @@ $statuts_paiement_labels = array(
                 </div>
             </div>
         </div>
+
+        <?php if ( ! empty( $exploitation['prelevements'] ) || ! empty( $exploitation['apports'] ) ) : ?>
+        <div class="row mt-3">
+            <div class="col-md-8 offset-md-2">
+                <div class="border rounded p-3">
+                    <div class="text-muted small mb-2"><i class="bi bi-cash-stack"></i> Trésorerie propriétaire <span class="text-muted">(hors résultat)</span></div>
+                    <div class="d-flex justify-content-between"><span>Apports propriétaire</span><span class="text-success">+ <?php echo number_format( $exploitation['apports'], 2, ',', "\xc2\xa0" ); ?></span></div>
+                    <div class="d-flex justify-content-between"><span>Prélèvements propriétaire</span><span class="text-danger">− <?php echo number_format( $exploitation['prelevements'], 2, ',', "\xc2\xa0" ); ?></span></div>
+                    <hr class="my-2">
+                    <div class="d-flex justify-content-between fw-bold">
+                        <span>Variation de trésorerie nette</span>
+                        <span class="<?php echo $exploitation['tresorerie_nette'] >= 0 ? 'text-success' : 'text-danger'; ?>">
+                            <?php echo ( $exploitation['tresorerie_nette'] >= 0 ? '+ ' : '− ' ) . number_format( abs( $exploitation['tresorerie_nette'] ), 2, ',', "\xc2\xa0" ); ?> CHF
+                        </span>
+                    </div>
+                    <div class="small text-muted mt-1">Résultat brut + apports − prélèvements. Les prélèvements et apports n'affectent pas le résultat d'exploitation.</div>
+                </div>
+            </div>
+        </div>
+        <?php endif; ?>
 
         <div class="alert alert-secondary mt-3 mb-0 small">
             <strong>Lecture :</strong> les <em>charges récupérables</em> sont neutres dans le résultat (elles sont normalement
@@ -285,8 +304,8 @@ $statuts_paiement_labels = array(
                         <th>Bien</th>
                         <th>Locataire</th>
                         <th class="text-end">Mensuel</th>
-                        <th class="text-end">Nb mois</th>
-                        <th class="text-end">Attendu</th>
+                        <th class="text-end">Mois échus</th>
+                        <th class="text-end">Dû à ce jour</th>
                         <th class="text-end">Encaissé</th>
                         <th class="text-end">Solde</th>
                         <th>Dernier paiement</th>
@@ -304,7 +323,7 @@ $statuts_paiement_labels = array(
                         $st_info = $statuts_paiement_labels[ $statut ] ?? array( 'label' => $statut, 'cls' => 'bg-secondary' );
                         $retard_cls = $r['retard'] > 0.01 ? 'text-danger fw-bold' : ( $r['retard'] < -0.01 ? 'text-success' : '' );
                         $total_attendu  += $r['total_du'];
-                        $total_encaisse += $r['total_encaisse'];
+                        $total_encaisse += $r['encaisse_loyer_acompte'];
                         $total_retard   += $r['retard'];
                     ?>
                         <tr>
@@ -325,9 +344,22 @@ $statuts_paiement_labels = array(
                                 <?php echo number_format( $r['mensuel'], 2, ',', "\xc2\xa0" ); ?>
                                 <div class="text-muted small"><?php echo number_format( $r['loyer_mensuel'], 2, ',', "\xc2\xa0" ); ?> + <?php echo number_format( $r['acompte_mensuel'], 2, ',', "\xc2\xa0" ); ?></div>
                             </td>
-                            <td class="text-end"><?php echo (int) $r['nb_mois_attendu']; ?></td>
+                            <td class="text-end">
+                                <?php echo (int) $r['nb_mois_attendu']; ?><?php
+                                    if ( isset( $r['nb_mois_periode'] ) && (int) $r['nb_mois_periode'] !== (int) $r['nb_mois_attendu'] ) : ?><span class="text-muted small"> / <?php echo (int) $r['nb_mois_periode']; ?></span><?php endif; ?>
+                            </td>
                             <td class="text-end"><?php echo number_format( $r['total_du'], 2, ',', "\xc2\xa0" ); ?></td>
-                            <td class="text-end"><?php echo number_format( $r['total_encaisse'], 2, ',', "\xc2\xa0" ); ?></td>
+                            <td class="text-end">
+                                <?php echo number_format( $r['encaisse_loyer_acompte'], 2, ',', "\xc2\xa0" ); ?>
+                                <?php if ( abs( (float) $r['encaisse_autres'] ) > 0.005 ) :
+                                    $div = (float) $r['encaisse_autres'];
+                                    $div_cls = $div < 0 ? 'text-success' : 'text-muted';
+                                ?>
+                                    <div class="small <?php echo $div_cls; ?>">
+                                        divers <?php echo ( $div >= 0 ? '+' : '−' ) . number_format( abs( $div ), 2, ',', "\xc2\xa0" ); ?>
+                                    </div>
+                                <?php endif; ?>
+                            </td>
                             <td class="text-end <?php echo $retard_cls; ?>">
                                 <?php
                                 $signe = $r['retard'] > 0 ? '+' : ( $r['retard'] < 0 ? '−' : '' );
@@ -365,11 +397,11 @@ $statuts_paiement_labels = array(
             <strong>Solde positif</strong> = montant manquant (locataire en retard) ·
             <strong>Solde négatif</strong> = locataire en avance sur ses versements.
             Le statut est déterminé automatiquement selon l'ampleur du retard par rapport au mensuel attendu.
+            Le loyer étant payable d'avance, le montant « dû à ce jour » s'arrête au mois courant :
+            sur un exercice en cours, seuls les loyers déjà échus sont réclamés (colonne « Mois échus » /
+            nombre de mois de la période). Un exercice clos est calculé sur sa période complète.
+            Les écritures libres (ligne « divers » : frais, remboursements, soldes de charges) sont exclues
+            du calcul de retard de loyer et affichées séparément.
         </div>
     <?php endif; ?>
-</div>
-
-<div class="alert alert-info small mb-0">
-    <strong>v0.6.0 — Phase 6 (tableau de bord) :</strong> ce tableau est recalculé à la volée à chaque consultation.
-    À venir : export Excel (v0.6.2) et import CAMT 053 pour rapprochement automatique des virements reçus (v0.6.1).
 </div>

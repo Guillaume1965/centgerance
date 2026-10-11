@@ -314,8 +314,7 @@ a:hover {
     }
 }
 
-/* ============================================================
-   v0.2.0 — Phase 1 : référentiel
+/* ============================================================ Phase 1 : référentiel
    ============================================================ */
 
 /* Sections de la nav sidebar (Référentiel / Opérations / Annuel / Système) */
@@ -476,8 +475,7 @@ a:hover {
     color: #334155;
 }
 
-/* ============================================================
-   v0.3.3 — Factures fournisseurs
+/* ============================================================ Factures fournisseurs
    ============================================================ */
 .gerance-imp-table thead th {
     background: #f8fafc;
@@ -506,3 +504,28 @@ a:hover {
 .gerance-nav-highlight:hover {
     background: #fef2f2 !important;
 }
+
+/* ============================================================ v1.2.0 : mode démonstration
+   ============================================================ */
+.gerance-demo-banner {
+    position: fixed; top: 0; left: 0; right: 0; height: 36px; z-index: 300;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 0 16px; background: #b45309; color: #fff; font-size: 13px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.25);
+}
+.gerance-demo-banner-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gerance-demo-banner-links { display: flex; gap: 8px; flex-shrink: 0; }
+.gerance-demo-banner-links a {
+    color: #fff; text-decoration: none; border: 1px solid rgba(255,255,255,.6);
+    border-radius: 6px; padding: 3px 10px; font-weight: 600; white-space: nowrap;
+}
+.gerance-demo-banner-links a:first-child { background: #fff; color: #b45309; border-color: #fff; }
+.gerance-demo-banner-links a:hover { background: rgba(255,255,255,.18); }
+.gerance-demo-banner-links a:first-child:hover { background: #fff7ed; }
+.gerance-demo .gerance-app, .gerance-demo .gerance-login-wrap { padding-top: 36px; }
+.gerance-demo .gerance-sidebar { top: 36px; height: calc(100vh - 36px); }
+@media (max-width: 768px) {
+    .gerance-demo .gerance-sidebar { top: 0; height: auto; }
+    .gerance-demo-banner-txt strong + span { display: none; }
+}
+@media print { .gerance-demo-banner { display: none; } .gerance-demo .gerance-app { padding-top: 0; } }

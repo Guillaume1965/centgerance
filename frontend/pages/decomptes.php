@@ -30,7 +30,7 @@ $statuts_decompte = array(
 // Action : PDF/HTML imprimable du décompte d'un bail
 // ============================================================
 
-if ( $action === 'pdf' && $id ) {
+if ( ( $action === 'pdf' || $action === 'lettre' ) && $id ) {
     $decompte = Gerance_DB::get_decompte_enrichi( $id );
     if ( ! $decompte ) {
         Gerance_Flash::error( 'Décompte introuvable.' );
@@ -81,8 +81,7 @@ if ( $action === 'pdf' && $id ) {
         $bail_data['personne'] = $debiteur;
     }
 
-    while ( ob_get_level() > 0 ) { ob_end_clean(); }
-    echo Gerance_QR_Bill::render_decompte_bail_html( array(
+    $doc_payload = array(
         'decompte'        => $decompte,
         'bail_data'       => $bail_data,
         'bien_data'       => $bien_data,
@@ -94,7 +93,13 @@ if ( $action === 'pdf' && $id ) {
             'ville'       => $decompte['immeuble_ville'],
         ),
         'include_qr_bill' => $include_qr,
-    ) );
+    );
+    while ( ob_get_level() > 0 ) { ob_end_clean(); }
+    if ( $action === 'lettre' ) {
+        echo Gerance_QR_Bill::render_regularisation_annuelle_dossier_html( $doc_payload );
+    } else {
+        echo Gerance_QR_Bill::render_decompte_bail_html( $doc_payload );
+    }
     exit;
 }
 
@@ -197,10 +202,29 @@ if ( Gerance_Form::is_post() ) {
 
 if ( $action === 'nouveau' ) {
     $immeubles = Gerance_DB::get_rows( 'immeubles', array(), 'nom ASC' );
+
+    // Défaut : si un seul immeuble, proposer son dernier exercice clôturé ;
+    // sinon, exercice civil de l'an dernier (sera ajusté au choix de l'immeuble).
+    if ( count( $immeubles ) === 1 ) {
+        $ex_def = Gerance_DB::exercice_dernier_cloture( $immeubles[0] );
+        $def_immeuble_id = (int) $immeubles[0]['id'];
+    } else {
+        $ex_def = array( 'debut' => ( (int) date( 'Y' ) - 1 ) . '-01-01', 'fin' => ( (int) date( 'Y' ) - 1 ) . '-12-31' );
+        $def_immeuble_id = 0;
+    }
+
+    // Carte JS des exercices À ÉTABLIR (N-1) par immeuble, pour le remplissage
+    // auto des dates. Tient compte des exercices explicites (pont, recalage).
+    $exercice_map = array();
+    foreach ( $immeubles as $im ) {
+        $der = Gerance_DB::exercice_a_etablir( $im );
+        $exercice_map[ (int) $im['id'] ] = array( 'debut' => $der['debut'], 'fin' => $der['fin'] );
+    }
+
     $entity = array(
-        'immeuble_id' => count( $immeubles ) === 1 ? (int) $immeubles[0]['id'] : 0,
-        'date_debut'  => date( 'Y' ) . '-01-01',
-        'date_fin'    => date( 'Y' ) . '-12-31',
+        'immeuble_id' => $def_immeuble_id,
+        'date_debut'  => $ex_def['debut'],
+        'date_fin'    => $ex_def['fin'],
         'notes'       => '',
     );
     if ( isset( $data ) && is_array( $data ) ) {
@@ -227,7 +251,7 @@ if ( $action === 'nouveau' ) {
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label">Immeuble <span class="text-danger">*</span></label>
-                        <select name="immeuble_id" required class="form-select <?php echo Gerance_Form::field_class( $errors, 'immeuble_id', '' ); ?>">
+                        <select name="immeuble_id" id="gerance-decompte-immeuble" required class="form-select <?php echo Gerance_Form::field_class( $errors, 'immeuble_id', '' ); ?>">
                             <option value="">— Sélectionner —</option>
                             <?php foreach ( $immeubles as $im ) : ?>
                                 <option value="<?php echo (int) $im['id']; ?>"
@@ -240,14 +264,14 @@ if ( $action === 'nouveau' ) {
                     </div>
                     <div class="col-md-3">
                         <label class="form-label">Date de début <span class="text-danger">*</span></label>
-                        <input type="date" name="date_debut" required
+                        <input type="date" name="date_debut" id="gerance-decompte-debut" required
                                value="<?php echo Gerance_Form::val( $entity['date_debut'] ); ?>"
                                class="form-control <?php echo Gerance_Form::field_class( $errors, 'date_debut', '' ); ?>">
                         <?php Gerance_Form::field_error( $errors, 'date_debut' ); ?>
                     </div>
                     <div class="col-md-3">
                         <label class="form-label">Date de fin <span class="text-danger">*</span></label>
-                        <input type="date" name="date_fin" required
+                        <input type="date" name="date_fin" id="gerance-decompte-fin" required
                                value="<?php echo Gerance_Form::val( $entity['date_fin'] ); ?>"
                                class="form-control <?php echo Gerance_Form::field_class( $errors, 'date_fin', '' ); ?>">
                         <?php Gerance_Form::field_error( $errors, 'date_fin' ); ?>
@@ -259,10 +283,11 @@ if ( $action === 'nouveau' ) {
                     </div>
                 </div>
                 <div class="alert alert-info mt-3 mb-0 small">
-                    <strong>Période standard :</strong> exercice civil 01.01 → 31.12.
-                    Pour un exercice de chauffe (01.07 → 30.06), adaptez les dates.
-                    Le calcul est lancé immédiatement après création et tient compte de l'occupation
-                    réelle de chaque locataire (prorata temporis).
+                    <strong>Période d'exercice :</strong> les dates proposées correspondent au dernier
+                    exercice clôturé de l'immeuble, selon le début d'exercice configuré dans sa fiche
+                    (<a href="<?php echo esc_url( Gerance_Frontend::url( 'immeubles' ) ); ?>" target="_blank">Immeubles</a>).
+                    Changer d'immeuble réajuste automatiquement les dates ; vous pouvez toujours les corriger à la main.
+                    Le calcul tient compte de l'occupation réelle de chaque locataire (prorata temporis).
                 </div>
             </div>
         </div>
@@ -273,6 +298,25 @@ if ( $action === 'nouveau' ) {
             <a href="<?php echo esc_url( $base_url ); ?>" class="btn btn-outline-secondary">Annuler</a>
         </div>
     </form>
+
+    <script>
+    (function(){
+        var map = <?php echo wp_json_encode( $exercice_map ); ?>;
+        var sel = document.getElementById('gerance-decompte-immeuble');
+        var inDebut = document.getElementById('gerance-decompte-debut');
+        var inFin = document.getElementById('gerance-decompte-fin');
+        if (!sel || !inDebut || !inFin) return;
+
+        // À la sélection d'un immeuble, proposer son exercice à établir (N-1),
+        // résolu côté serveur en tenant compte des exercices explicites.
+        sel.addEventListener('change', function(){
+            var a = map[this.value];
+            if (!a) return;
+            inDebut.value = a.debut;
+            inFin.value = a.fin;
+        });
+    })();
+    </script>
 
     <?php
     return;
@@ -318,13 +362,29 @@ if ( $action === 'modifier' && $id ) {
                     <div class="small text-muted"><?php echo (int) $result['periode']['jours']; ?> jours</div>
                 </div>
                 <div class="col-md-3">
-                    <div class="text-muted small">Total factures TTC</div>
+                    <div class="text-muted small">Total charges TTC</div>
                     <div class="fw-bold"><?php echo number_format( $result['totaux']['total_factures_ttc'], 2, ',', "\xc2\xa0" ); ?> CHF</div>
-                    <div class="small text-muted"><?php echo count( $result['factures'] ); ?> facture(s)</div>
+                    <div class="small text-muted">
+                        <?php
+                        $nb_f = count( $result['factures'] );
+                        $nb_p = 0;
+                        foreach ( $result['postes'] as $pa ) { if ( strpos( (string) $pa['poste_id'], 'cle:' ) === 0 ) $nb_p++; }
+                        $bits = array();
+                        if ( $nb_p ) $bits[] = $nb_p . ' poste(s)';
+                        if ( $nb_f ) $bits[] = $nb_f . ' facture(s)';
+                        echo esc_html( $bits ? implode( ' · ', $bits ) : '—' );
+                        ?>
+                    </div>
                 </div>
                 <div class="col-md-3">
                     <div class="text-muted small">Charges récupérables</div>
                     <div class="fw-bold"><?php echo number_format( $result['totaux']['total_recuperable'], 2, ',', "\xc2\xa0" ); ?> CHF</div>
+                    <?php if ( ! empty( $result['totaux']['total_frais_gestion'] ) ) : ?>
+                        <div class="small text-muted">
+                            dont frais de gestion <?php echo number_format( $result['totaux']['total_frais_gestion'], 2, ',', "\xc2\xa0" ); ?> CHF
+                            (<?php echo esc_html( rtrim( rtrim( number_format( (float) $result['totaux']['taux_frais_gestion'], 2, ',', '' ), '0' ), ',' ) ); ?> %)
+                        </div>
+                    <?php endif; ?>
                 </div>
                 <div class="col-md-3">
                     <div class="text-muted small">Solde locataires net</div>
@@ -378,17 +438,86 @@ if ( $action === 'modifier' && $id ) {
         </div>
     </div>
 
-    <?php if ( empty( $result['factures'] ) ) : ?>
+    <?php if ( empty( $result['factures'] ) && empty( $result['postes'] ) ) : ?>
         <div class="alert alert-warning">
-            <strong>Aucune facture récupérable trouvée pour cette période.</strong>
-            Vérifiez que les factures fournisseurs sont bien saisies avec des imputations <em>récupérables</em>
-            et un statut « Payée » ou « Partielle ».
+            <strong>Aucune charge récupérable trouvée pour cette période.</strong>
+            Saisissez soit des factures fournisseurs avec imputations <em>récupérables</em> (statut « Payée » ou « Partielle »),
+            soit des <a href="<?php echo esc_url( Gerance_Frontend::url( 'postes' ) ); ?>">postes de charge</a>
+            (factures équivalentes) dont la date de référence tombe dans la période.
         </div>
     <?php else : ?>
 
     <!-- ============================================================ -->
-    <!-- Synthèse par bien                                            -->
+    <!-- Répartition par poste de charge (table de répartition)       -->
     <!-- ============================================================ -->
+    <?php if ( ! empty( $result['postes'] ) ) :
+        $total_postes = 0.0;
+        foreach ( $result['postes'] as $pa ) { $total_postes += (float) $pa['total']; }
+    ?>
+    <div class="card mb-3">
+        <div class="card-header"><strong><i class="bi bi-collection"></i> Répartition par poste de charge</strong></div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th style="width:80px;">Compte</th>
+                        <th>Poste</th>
+                        <th class="text-end">Charges récupérables</th>
+                        <th class="text-end" style="width:120px;">Part</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ( $result['postes'] as $pa ) :
+                        $part_pct = $total_postes > 0 ? ( (float) $pa['total'] / $total_postes * 100 ) : 0;
+                        $is_gestion = ( (string) $pa['poste_id'] === 'frais_gestion' );
+                        $sous = isset( $pa['sous'] ) ? $pa['sous'] : array();
+                        uasort( $sous, function ( $a, $b ) { return strcmp( $a['nom'], $b['nom'] ); } );
+                    ?>
+                        <tr class="table-light">
+                            <td>
+                                <?php if ( ! empty( $pa['code'] ) ) : ?>
+                                    <code><?php echo esc_html( $pa['code'] ); ?></code>
+                                <?php else : ?>
+                                    <span class="text-muted">—</span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="fw-bold">
+                                <?php if ( $is_gestion ) : ?><i class="bi bi-gear"></i> <?php endif; ?>
+                                <?php echo esc_html( $pa['nom'] ); ?>
+                            </td>
+                            <td class="text-end fw-bold"><?php echo number_format( (float) $pa['total'], 2, ',', "\xc2\xa0" ); ?></td>
+                            <td class="text-end"><?php echo number_format( $part_pct, 1, ',', '' ); ?> %</td>
+                        </tr>
+                        <?php foreach ( $sous as $sp ) : ?>
+                            <tr>
+                                <td></td>
+                                <td class="ps-4 text-muted">└ <?php echo esc_html( $sp['nom'] ); ?></td>
+                                <td class="text-end"><?php echo number_format( (float) $sp['total'], 2, ',', "\xc2\xa0" ); ?></td>
+                                <td></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endforeach; ?>
+                </tbody>
+                <tfoot>
+                    <tr class="table-light">
+                        <th colspan="2" class="text-end">TOTAL RÉCUPÉRABLE VENTILÉ</th>
+                        <th class="text-end"><?php echo number_format( $total_postes, 2, ',', "\xc2\xa0" ); ?></th>
+                        <th class="text-end">100,0 %</th>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <div class="card-footer small text-muted">
+            Chaque poste regroupe les charges d'une même clé de répartition (factures fournisseurs et postes de charge confondus),
+            plus le cas échéant les frais de gestion. Gérez vos clés dans
+            <a href="<?php echo esc_url( Gerance_Frontend::url( 'cles' ) ); ?>">Clés de répartition</a>
+            et vos postes dans <a href="<?php echo esc_url( Gerance_Frontend::url( 'postes' ) ); ?>">Postes de charge</a>.
+        </div>
+    </div>
+    <div class="alert alert-light border small text-muted">
+        <i class="bi bi-paperclip"></i> Les pièces justificatives (factures et quittances) sont à disposition des locataires sur simple demande (non jointes au décompte).
+    </div>
+    <?php endif; ?>
     <div class="card mb-3">
         <div class="card-header"><strong><i class="bi bi-building"></i> Synthèse par bien</strong></div>
         <div class="table-responsive">
@@ -402,6 +531,7 @@ if ( $action === 'modifier' && $id ) {
                         <th class="text-end">Charges totales bien</th>
                         <th class="text-end">Part locataire</th>
                         <th class="text-end">Acomptes versés</th>
+                        <th class="text-end">Report provision</th>
                         <th class="text-end">Solde</th>
                         <th class="text-end" style="width:90px;">PDF</th>
                     </tr>
@@ -460,6 +590,7 @@ if ( $action === 'modifier' && $id ) {
                             <?php endif; ?>
                             <td class="text-end fw-bold"><?php echo number_format( $b['part_charges'], 2, ',', "\xc2\xa0" ); ?></td>
                             <td class="text-end"><?php echo number_format( $b['acomptes_verses'], 2, ',', "\xc2\xa0" ); ?></td>
+                            <td class="text-end"><?php $sr = (float) ( $b['solde_report'] ?? 0 ); echo $sr != 0 ? number_format( $sr, 2, ',', "\xc2\xa0" ) : '—'; ?></td>
                             <td class="text-end <?php echo $solde_cls; ?>">
                                 <?php
                                 $signe = $b['solde'] > 0 ? '+' : '';
@@ -468,7 +599,12 @@ if ( $action === 'modifier' && $id ) {
                             </td>
                             <td class="text-end">
                                 <?php $pdf_url = Gerance_Frontend::url( 'decomptes', 'pdf', $id ) . '?bail=' . (int) $b['bail']['id']; ?>
+                                <?php $lettre_url = Gerance_Frontend::url( 'decomptes', 'lettre', $id ) . '?bail=' . (int) $b['bail']['id']; ?>
                                 <div class="btn-group btn-group-sm">
+                                    <a href="<?php echo esc_url( $lettre_url ); ?>" target="_blank"
+                                       class="btn btn-sm btn-primary" title="Lettre de régularisation (lettre + décompte<?php echo $b['solde'] > 0 ? ' + bulletin QR' : ''; ?>)">
+                                        <i class="bi bi-envelope-paper"></i> Lettre
+                                    </a>
                                     <a href="<?php echo esc_url( $pdf_url ); ?>" target="_blank"
                                        class="btn btn-sm btn-outline-primary" title="Décompte locataire (sans QR-bill)">
                                         <i class="bi bi-file-earmark-text"></i>
@@ -494,6 +630,7 @@ if ( $action === 'modifier' && $id ) {
                         <th class="text-end"><?php echo number_format( $result['totaux']['total_recuperable'], 2, ',', "\xc2\xa0" ); ?></th>
                         <th class="text-end">—</th>
                         <th class="text-end"><?php echo number_format( $result['totaux']['total_acomptes'], 2, ',', "\xc2\xa0" ); ?></th>
+                        <th class="text-end"><?php $tsr = (float) ( $result['totaux']['total_solde_report'] ?? 0 ); echo $tsr != 0 ? number_format( $tsr, 2, ',', "\xc2\xa0" ) : '—'; ?></th>
                         <th class="text-end <?php echo $result['totaux']['total_solde_locataires'] >= 0 ? 'text-danger' : 'text-success'; ?>">
                             <?php
                             $tsld = $result['totaux']['total_solde_locataires'];
@@ -518,59 +655,92 @@ if ( $action === 'modifier' && $id ) {
         <div class="card-header"><strong><i class="bi bi-receipt"></i> Détail des charges par bien</strong></div>
         <div class="card-body">
             <?php foreach ( $result['biens'] as $bid => $bdata ) :
-                if ( empty( $bdata['details'] ) ) continue; ?>
+                if ( empty( $bdata['postes'] ) && empty( $bdata['details'] ) ) continue;
+                $bpostes = $bdata['postes'];
+                uasort( $bpostes, function ( $a, $b ) {
+                    if ( $a['ordre'] !== $b['ordre'] ) return $a['ordre'] <=> $b['ordre'];
+                    return strcmp( $a['nom'], $b['nom'] );
+                } ); ?>
                 <div class="mb-4">
                     <h5 class="border-bottom pb-2">
                         <?php echo esc_html( $bdata['bien']['designation'] ); ?>
                         <small class="text-muted">— <?php echo number_format( $bdata['total_charges'], 2, ',', "\xc2\xa0" ); ?> CHF</small>
                     </h5>
                     <div class="table-responsive">
-                        <table class="table table-sm">
+                        <table class="table table-sm align-middle mb-2">
                             <thead>
                                 <tr>
-                                    <th>Date</th>
-                                    <th>Fournisseur</th>
-                                    <th>Libellé imputation</th>
-                                    <th class="text-end">Facture TTC</th>
-                                    <th class="text-end">% impu.</th>
-                                    <th>Clé</th>
-                                    <th class="text-end">% clé</th>
-                                    <th class="text-end">Charge bien</th>
+                                    <th style="width:90px;">Compte</th>
+                                    <th>Poste de charge</th>
+                                    <th class="text-end" style="width:180px;">Charge du bien</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                <?php foreach ( $bdata['details'] as $d ) : ?>
-                                    <tr>
-                                        <td><?php echo esc_html( mysql2date( 'd.m.Y', $d['date'] ) ); ?></td>
-                                        <td><?php echo esc_html( $d['fournisseur'] ); ?>
-                                            <?php if ( $d['n_facture'] ) : ?>
-                                                <code class="ms-1 small"><?php echo esc_html( $d['n_facture'] ); ?></code>
-                                            <?php endif; ?>
-                                        </td>
-                                        <td><?php echo esc_html( $d['libelle'] ); ?></td>
-                                        <td class="text-end"><?php echo number_format( $d['montant_total'], 2, ',', "\xc2\xa0" ); ?></td>
-                                        <td class="text-end"><?php echo number_format( $d['pct_imputation'], 2, ',', '' ); ?>%</td>
-                                        <td><?php echo esc_html( $d['cle_nom'] ); ?></td>
-                                        <td class="text-end"><?php echo number_format( $d['pct_cle'], 2, ',', '' ); ?>%</td>
-                                        <td class="text-end fw-bold"><?php echo number_format( $d['montant_bien'], 2, ',', "\xc2\xa0" ); ?></td>
+                                <?php foreach ( $bpostes as $pk => $pp ) :
+                                    $is_gestion = ( $pk === 'frais_gestion' );
+                                    $bsous = isset( $pp['sous'] ) ? $pp['sous'] : array();
+                                    uasort( $bsous, function ( $a, $b ) { return strcmp( $a['nom'], $b['nom'] ); } ); ?>
+                                    <tr class="table-light">
+                                        <td><?php echo ! empty( $pp['code'] ) ? '<code>' . esc_html( $pp['code'] ) . '</code>' : '<span class="text-muted">—</span>'; ?></td>
+                                        <td class="fw-bold"><?php if ( $is_gestion ) : ?><i class="bi bi-gear"></i> <?php endif; ?><?php echo esc_html( $pp['nom'] ); ?></td>
+                                        <td class="text-end fw-bold"><?php echo number_format( (float) $pp['total'], 2, ',', "\xc2\xa0" ); ?></td>
                                     </tr>
+                                    <?php foreach ( $bsous as $sp ) : ?>
+                                        <tr>
+                                            <td></td>
+                                            <td class="ps-4 text-muted">└ <?php echo esc_html( $sp['nom'] ); ?></td>
+                                            <td class="text-end"><?php echo number_format( (float) $sp['total'], 2, ',', "\xc2\xa0" ); ?></td>
+                                        </tr>
+                                    <?php endforeach; ?>
                                 <?php endforeach; ?>
                             </tbody>
+                            <tfoot>
+                                <tr class="table-light">
+                                    <th colspan="2" class="text-end">Total charges du bien</th>
+                                    <th class="text-end"><?php echo number_format( $bdata['total_charges'], 2, ',', "\xc2\xa0" ); ?></th>
+                                </tr>
+                            </tfoot>
                         </table>
                     </div>
+                    <?php if ( ! empty( $bdata['details'] ) ) : ?>
+                    <details class="small">
+                        <summary class="text-muted">Détail facture par facture (<?php echo count( $bdata['details'] ); ?>)</summary>
+                        <div class="table-responsive mt-2">
+                            <table class="table table-sm mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Date</th>
+                                        <th>Fournisseur</th>
+                                        <th>Libellé</th>
+                                        <th class="text-end">Base</th>
+                                        <th>Clé / poste</th>
+                                        <th class="text-end">% clé</th>
+                                        <th class="text-end">Charge bien</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ( $bdata['details'] as $d ) : ?>
+                                        <tr>
+                                            <td><?php echo esc_html( mysql2date( 'd.m.Y', $d['date'] ) ); ?></td>
+                                            <td><?php echo esc_html( $d['fournisseur'] ); ?><?php if ( $d['n_facture'] ) : ?> <code class="small"><?php echo esc_html( $d['n_facture'] ); ?></code><?php endif; ?></td>
+                                            <td><?php echo esc_html( $d['libelle'] ); ?></td>
+                                            <td class="text-end"><?php echo number_format( $d['montant_total'], 2, ',', "\xc2\xa0" ); ?></td>
+                                            <td><?php echo esc_html( $d['cle_nom'] ); ?></td>
+                                            <td class="text-end"><?php echo number_format( $d['pct_cle'], 2, ',', '' ); ?>%</td>
+                                            <td class="text-end fw-bold"><?php echo number_format( $d['montant_bien'], 2, ',', "\xc2\xa0" ); ?></td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                    <?php endif; ?>
                 </div>
             <?php endforeach; ?>
         </div>
     </div>
 
     <?php endif; ?>
-
-    <div class="alert alert-info small">
-        <strong>v0.5.0 — Phase 5 (calcul) :</strong> ce décompte est calculé à la volée à chaque consultation
-        pour rester synchronisé avec tes factures et encaissements. Les valeurs persistées en base sont mises à jour
-        à chaque clic sur <em>Recalculer</em>.
-        Le module de génération PDF par locataire arrivera en v0.5.1.
-    </div>
 
     <?php
     return;

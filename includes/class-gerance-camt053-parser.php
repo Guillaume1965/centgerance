@@ -251,7 +251,8 @@ class Gerance_CAMT053_Parser {
                        p.nom AS personne_nom, p.prenom AS personne_prenom
                   FROM $tba ba
                   LEFT JOIN $tb b ON b.id = ba.bien_id
-                  LEFT JOIN $tp p ON p.id = ba.personne_id";
+                  LEFT JOIN $tp p ON p.id = ba.personne_id
+                 WHERE " . Gerance_Tenant::cond( 'ba' );
         $baux = $wpdb->get_results( $sql, ARRAY_A );
 
         $te = Gerance_DB::table( 'encaissements' );
@@ -280,7 +281,7 @@ class Gerance_CAMT053_Parser {
             // Vérifier si encaissement existe déjà
             if ( ! empty( $entry['reference_qrr'] ) ) {
                 $existing = $wpdb->get_var( $wpdb->prepare(
-                    "SELECT id FROM $te WHERE reference_bancaire = %s LIMIT 1",
+                    "SELECT id FROM $te WHERE reference_bancaire = %s" . Gerance_Tenant::clause() . " LIMIT 1",
                     $entry['reference_qrr']
                 ) );
                 if ( $existing ) {

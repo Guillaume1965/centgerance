@@ -2,9 +2,9 @@
 /**
  * Classe Gerance_Settings.
  *
- * Helper d'accès aux options WordPress propres au plugin gerance.
- * Les options sont stockées via update_option / get_option avec préfixe
- * 'gerance_' pour éviter toute collision.
+ * Réglages du compte courant (créancier, QR-IBAN, autorité de conciliation…).
+ * Depuis 1.1.0 : stockés PAR COMPTE dans la table comptes_reglages (cf. plus bas).
+ * Avant 1.1.0 : options WordPress globales préfixées 'gerance_' (migrées).
  *
  * @package Gerance
  */
@@ -32,6 +32,9 @@ class Gerance_Settings {
             'creancier_iban_qr'     => '', // QR-IBAN (commence par CH ou LI, dans plage 30000-31999)
             // Référence cantonale (pour les modèles de lettres)
             'autorite_conciliation_defaut' => '',
+            // Note explicative affichée à côté du « solde de provision reporté »
+            // dans les décomptes et lettres de régularisation (ex. origine du report).
+            'report_provision_note' => 'Provisions de l\'exercice précédent reprises de la gérance sortante.',
             // Bloc soutien / dons (affiché dans la page À propos)
             'don_paypal_url'        => '',
             'don_twint_image_url'   => '',
@@ -41,18 +44,59 @@ class Gerance_Settings {
         );
     }
 
+    // ============================================================
+    // v1.1.0 — Stockage PAR COMPTE (table comptes_reglages).
+    //
+    // L'API publique (get / set / all / update_from_post) est inchangée :
+    // les pages, le moteur de lettres et le QR-bill ne voient aucune
+    // différence. Seul le magasin change : wp_options (global, 1.0.x) →
+    // une ligne (compte_id, clé, valeur). La migration 1.0.x → 1.1.0 recopie
+    // les anciennes options dans le compte 1 (Gerance_Installer).
+    // ============================================================
+
+    /** Cache par requête : [compte_id => [clé => valeur]]. */
+    private static $cache = array();
+
+    private static function load( $compte_id ) {
+        if ( isset( self::$cache[ $compte_id ] ) ) return self::$cache[ $compte_id ];
+        global $wpdb;
+        $t = GERANCE_TABLE_PREFIX . 'comptes_reglages';
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT cle, valeur FROM $t WHERE compte_id = %d", $compte_id
+        ), ARRAY_A );
+        $out = array();
+        foreach ( (array) $rows as $r ) {
+            $out[ $r['cle'] ] = maybe_unserialize( $r['valeur'] );
+        }
+        self::$cache[ $compte_id ] = $out;
+        return $out;
+    }
+
+    /** Vide le cache (tests, import). */
+    public static function flush_cache() {
+        self::$cache = array();
+    }
+
+    /**
+     * Valeur brute stockée pour le compte courant, ou null si absente.
+     */
+    private static function raw( $key ) {
+        $cid = (int) Gerance_Tenant::id();
+        if ( ! $cid ) return null;
+        $vals = self::load( $cid );
+        return array_key_exists( $key, $vals ) ? $vals[ $key ] : null;
+    }
+
     /**
      * Récupère une option (avec fallback sur la valeur par défaut).
      * Le 2e paramètre $default permet de surcharger la valeur par défaut.
      */
     public static function get( $key, $default = null ) {
         $defaults = self::fields();
+        $val = self::raw( $key );
         if ( ! array_key_exists( $key, $defaults ) ) {
-            // Champ inconnu : on lit quand même l'option si elle existe
-            $val = get_option( self::OPTION_PREFIX . $key, null );
             return $val !== null ? $val : $default;
         }
-        $val = get_option( self::OPTION_PREFIX . $key, null );
         if ( $val !== null && $val !== '' ) return $val;
         // Si valeur vide en DB et default explicite fourni, l'utiliser
         if ( $default !== null && ( $val === null || $val === '' ) ) return $default;
@@ -60,12 +104,30 @@ class Gerance_Settings {
     }
 
     /**
-     * Met à jour une option.
+     * Met à jour une option du compte courant.
      */
     public static function set( $key, $value ) {
         $defaults = self::fields();
         if ( ! array_key_exists( $key, $defaults ) ) return false;
-        return update_option( self::OPTION_PREFIX . $key, $value );
+        return self::set_raw( $key, $value );
+    }
+
+    /**
+     * Écrit une clé quelconque (utilisé aussi par le compagnon pour ses
+     * propres réglages de compte, ex. logo, identités).
+     */
+    public static function set_raw( $key, $value ) {
+        global $wpdb;
+        $cid = (int) Gerance_Tenant::id();
+        if ( ! $cid ) return false;
+        $t = GERANCE_TABLE_PREFIX . 'comptes_reglages';
+        $r = $wpdb->query( $wpdb->prepare(
+            "INSERT INTO $t (compte_id, cle, valeur) VALUES (%d, %s, %s)
+             ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)",
+            $cid, $key, maybe_serialize( $value )
+        ) );
+        unset( self::$cache[ $cid ] );
+        return $r !== false;
     }
 
     /**

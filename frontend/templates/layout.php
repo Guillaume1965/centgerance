@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-$page_file = GERANCE_PLUGIN_DIR . 'frontend/pages/' . $current_page . '.php';
+$page_file = Gerance_Frontend::page_file( $current_page );
 $logout_url = Gerance_Auth::logout_url();
 
 /**
@@ -36,6 +36,7 @@ $nav_sections = array(
             array( 'slug' => 'personnes',    'label' => 'Locataires & contacts','icon' => 'bi-people' ),
             array( 'slug' => 'fournisseurs', 'label' => 'Fournisseurs',        'icon' => 'bi-truck' ),
             array( 'slug' => 'cles',         'label' => 'Clés de répartition', 'icon' => 'bi-pie-chart' ),
+            array( 'slug' => 'postes',       'label' => 'Postes de charge',    'icon' => 'bi-collection' ),
         ),
     ),
     array(
@@ -44,6 +45,7 @@ $nav_sections = array(
             array( 'slug' => 'baux',          'label' => 'Baux',          'icon' => 'bi-file-text' ),
             array( 'slug' => 'loyers',        'label' => 'Facturer loyers', 'icon' => 'bi-cash-coin' ),
             array( 'slug' => 'encaissements', 'label' => 'Encaissements', 'icon' => 'bi-arrow-down-circle' ),
+            array( 'slug' => 'mouvements',    'label' => 'Mouvements de gestion', 'icon' => 'bi-cash-stack' ),
             array( 'slug' => 'banque',        'label' => 'Import banque', 'icon' => 'bi-bank' ),
             array( 'slug' => 'factures',      'label' => 'Factures',      'icon' => 'bi-receipt' ),
             array( 'slug' => 'sinistres',     'label' => 'Sinistres',     'icon' => 'bi-shield-exclamation' ),
@@ -67,6 +69,8 @@ $nav_sections = array(
         ),
     ),
 );
+// v1.1.1 — le compagnon SaaS ajoute/retire des entrées (Mon compte, Soutenir…)
+$nav_sections = apply_filters( 'gerance_nav_sections', $nav_sections );
 ?>
 <!DOCTYPE html>
 <html lang="fr">
@@ -79,9 +83,10 @@ $nav_sections = array(
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
 </head>
-<body class="gerance-body">
+<body class="<?php echo esc_attr( implode( ' ', array_merge( array( 'gerance-body' ), (array) apply_filters( 'gerance_body_class', array(), $current_page ) ) ) ); ?>">
+<?php do_action( 'gerance_body_top', $current_page ); ?>
 
-<?php if ( $current_page === 'login' ) : ?>
+<?php if ( in_array( $current_page, apply_filters( 'gerance_public_pages', array( 'login' ) ), true ) ) : ?>
     <main class="gerance-login-wrap">
         <?php include $page_file; ?>
     </main>
@@ -114,6 +119,30 @@ $nav_sections = array(
                 <?php endforeach; ?>
             </nav>
 
+            <?php
+            // v1.1.0 — Compte courant (nom) et sélecteur si l'utilisateur
+            // appartient à plusieurs comptes. Le compagnon SaaS peut enrichir
+            // ce bloc via gerance_sidebar_compte.
+            $gerance_compte = Gerance_Tenant::compte();
+            $gerance_memberships = Gerance_Tenant::memberships( get_current_user_id() );
+            if ( $gerance_compte && ( Gerance_Tenant::saas_mode() || count( $gerance_memberships ) > 1 ) ) : ?>
+            <div class="gerance-compte" style="padding:8px 16px;font-size:.85em;opacity:.9">
+                <?php if ( count( $gerance_memberships ) > 1 ) : ?>
+                    <form method="post" action="<?php echo esc_url( Gerance_Frontend::url( 'dashboard' ) ); ?>">
+                        <?php wp_nonce_field( 'gerance_switch_compte' ); ?>
+                        <select name="gerance_switch_compte" onchange="this.form.submit()" style="width:100%">
+                            <?php foreach ( $gerance_memberships as $cid => $crole ) :
+                                $c = Gerance_Tenant::compte( $cid ); if ( ! $c ) continue; ?>
+                                <option value="<?php echo (int) $cid; ?>" <?php selected( $cid, (int) $gerance_compte['id'] ); ?>><?php echo esc_html( $c['nom'] ); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </form>
+                <?php else : ?>
+                    <i class="bi bi-building"></i> <?php echo esc_html( $gerance_compte['nom'] ); ?>
+                <?php endif; ?>
+                <?php do_action( 'gerance_sidebar_compte', $gerance_compte ); ?>
+            </div>
+            <?php endif; ?>
             <div class="gerance-user">
                 <div class="gerance-user-info">
                     <i class="bi bi-person-circle"></i>

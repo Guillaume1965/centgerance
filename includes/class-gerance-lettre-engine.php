@@ -207,7 +207,7 @@ class Gerance_Lettre_Engine {
                 $ctx['mensuel_total']   = number_format( (float) $bail['loyer_mensuel_net'] + (float) $bail['acompte_mensuel_charges'], 2, '.', '' );
                 $ctx['date_entree']     = $bail['date_entree'] ? mysql2date( 'd.m.Y', $bail['date_entree'] ) : '';
                 $ctx['date_sortie']     = $bail['date_sortie'] ? mysql2date( 'd.m.Y', $bail['date_sortie'] ) : '';
-                $ctx['caution_montant'] = number_format( (float) ( $bail['caution_montant'] ?? 0 ), 2, '.', '' );
+                $ctx['caution_montant'] = number_format( (float) ( $bail['garantie_montant'] ?? ( $bail['caution_montant'] ?? 0 ) ), 2, '.', "'" );
             }
         }
 
@@ -279,7 +279,13 @@ class Gerance_Lettre_Engine {
         $ctx['date_survenance']     = $sinistre['date_survenance'] ? mysql2date( 'd.m.Y', $sinistre['date_survenance'] ) : '';
         $ctx['date_constat']        = $sinistre['date_constat'] ? mysql2date( 'd.m.Y', $sinistre['date_constat'] ) : '';
         $ctx['date_declaration']    = $sinistre['date_declaration'] ? mysql2date( 'd.m.Y', $sinistre['date_declaration'] ) : '';
-        $ctx['type_sinistre']       = $sinistre['type'] ?? '';
+        $types_sinistre = array(
+            'degat_eau' => 'Dégât d\'eau', 'incendie' => 'Incendie', 'vol' => 'Vol / cambriolage', 'vandalisme' => 'Vandalisme',
+            'bris_glace' => 'Bris de glace', 'tempete' => 'Tempête / grêle', 'rc_tiers' => 'Responsabilité civile (tiers lésé)',
+            'rc_locataire' => 'Responsabilité civile (locataire fautif)', 'electrique' => 'Panne électrique / surchauffe',
+            'chauffage' => 'Panne chauffage', 'autre' => 'Autre',
+        );
+        $ctx['type_sinistre']       = $types_sinistre[ $sinistre['type'] ?? '' ] ?? ( $sinistre['type'] ?? '' );
         $ctx['description_sinistre'] = $sinistre['description'] ?? '';
         $ctx['cause_presumee']      = $sinistre['cause_presumee'] ?? '';
         $ctx['circonstances']       = $sinistre['circonstances'] ?? '';
@@ -392,7 +398,7 @@ class Gerance_Lettre_Engine {
 @page { size: A4 portrait; margin: 0; }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 html, body { margin: 0; padding: 0; background: #e5e7eb; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; color: #000; font-size: 11pt; line-height: 1.5; }
-@media print { html, body { background: #fff; } .no-print { display: none !important; } }
+@media print { html, body { background: #fff; height: auto; } .no-print { display: none !important; } .invoice-page { height: auto !important; min-height: 0 !important; overflow: visible !important; box-shadow: none; margin: 0; } .invoice-page + .invoice-page { page-break-before: always; break-before: page; } }
 .invoice-page { width: 210mm; min-height: 297mm; margin: 0 auto; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,0.15); overflow: hidden; }
 @media print { .invoice-page { box-shadow: none; } }
 .letter { padding: 28mm 25mm 25mm 25mm; }
@@ -429,7 +435,7 @@ body.has-toolbar { padding-top: 56px; padding-bottom: 30px; }
 <div class="print-toolbar no-print">
     <strong><?php echo esc_html( $titre ); ?></strong>
     · <?php echo esc_html( $ctx['locataire_nom_complet'] ?? '' ); ?>
-    <button onclick="window.print()">Imprimer / Enregistrer en PDF</button>
+    <button type="button" onclick="this.blur();setTimeout(function(){window.print();},250);">Imprimer / Enregistrer en PDF</button>
     <a href="javascript:history.back()">Retour</a>
     <span class="info">Ctrl/Cmd+P puis « Enregistrer au format PDF »</span>
 </div>

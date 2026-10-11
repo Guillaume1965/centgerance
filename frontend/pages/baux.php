@@ -37,7 +37,7 @@ $modes_paiement = array(
 );
 
 // ============================================================
-// v0.8.1 — Action génération bail (HTML A4 imprimable)
+// Action génération bail (HTML A4 imprimable)
 // ============================================================
 
 if ( $action === 'generer' && $id ) {
@@ -72,6 +72,41 @@ if ( $action === 'generer' && $id ) {
         'debiteur'        => $debiteur ?: array(),
         'creancier'       => Gerance_Settings::all(),
         'clauses_actives' => $clauses_actives,
+    ) );
+    exit;
+}
+
+// ============================================================
+// Action génération document "Ordre permanent" (HTML A4 imprimable)
+// ============================================================
+
+if ( $action === 'ordre-permanent' && $id ) {
+    $bail = Gerance_DB::get_bail_enrichi( $id );
+    if ( ! $bail ) {
+        Gerance_Flash::error( 'Bail introuvable.' );
+        wp_safe_redirect( $base_url );
+        exit;
+    }
+
+    // Garde-fou : l'IBAN classique du créancier doit être configuré
+    $creancier_iban = trim( (string) Gerance_Settings::get( 'creancier_iban' ) );
+    if ( empty( $creancier_iban ) ) {
+        Gerance_Flash::error( 'L\'IBAN classique du créancier n\'est pas configuré. Renseignez-le dans Paramètres → Créancier avant de générer un document d\'ordre permanent.' );
+        wp_safe_redirect( Gerance_Frontend::url( 'parametres' ) );
+        exit;
+    }
+
+    $bien     = Gerance_DB::get_row( 'biens', $bail['bien_id'] );
+    $immeuble = $bien ? Gerance_DB::get_row( 'immeubles', $bien['immeuble_id'] ) : array();
+    $debiteur = Gerance_DB::get_row( 'personnes', $bail['personne_id'] );
+
+    while ( ob_get_level() > 0 ) { ob_end_clean(); }
+    echo Gerance_Ordre_Permanent::render_html( array(
+        'bail'      => $bail,
+        'bien'      => $bien ?: array(),
+        'immeuble'  => $immeuble ?: array(),
+        'debiteur'  => $debiteur ?: array(),
+        'creancier' => Gerance_Settings::all(),
     ) );
     exit;
 }
@@ -153,6 +188,8 @@ if ( Gerance_Form::is_post() ) {
             'date_sortie'              => Gerance_Form::post_date( 'date_sortie' ),
             'loyer_mensuel_net'        => Gerance_Form::post_decimal( 'loyer_mensuel_net' ),
             'acompte_mensuel_charges'  => Gerance_Form::post_decimal( 'acompte_mensuel_charges' ),
+            'solde_report_provision'   => (float) Gerance_Form::post_decimal( 'solde_report_provision' ),
+            'solde_report_date'        => Gerance_Form::post_date( 'solde_report_date' ) ?: null,
             'garantie_montant'         => Gerance_Form::post_decimal( 'garantie_montant' ),
             'garantie_banque'          => Gerance_Form::post( 'garantie_banque' ),
             'indexation_ispc'          => Gerance_Form::post_checkbox( 'indexation_ispc' ),
@@ -204,31 +241,49 @@ if ( Gerance_Form::is_post() ) {
         // Si erreurs : on continue pour afficher le formulaire
     }
 
-    // -- v0.8.1 — Upload du PDF signé du bail ---------------
+    // -- Upload du PDF signé du bail ---------------
     if ( $action === 'pdf-upload' && $id ) {
         Gerance_Form::verify_nonce( 'upload_bail_pdf_' . $id, Gerance_Frontend::url( 'baux', 'modifier', $id ) );
         if ( ! empty( $_FILES['bail_pdf']['tmp_name'] ) ) {
             $up  = gerance_uploads_dir();
             $sub = $up . '/baux/' . $id;
             if ( ! is_dir( $sub ) ) wp_mkdir_p( $sub );
-            $unique = 'bail-signe-' . time() . '.pdf';
-            $dest = $sub . '/' . $unique;
-            if ( move_uploaded_file( $_FILES['bail_pdf']['tmp_name'], $dest ) ) {
+
+            // Utilisation de wp_handle_upload() pour passer par les sécurités WordPress.
+            if ( ! function_exists( 'wp_handle_upload' ) ) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
+            $custom_dir = function( $dirs ) use ( $sub ) {
+                $dirs['path'] = $sub;
+                $dirs['url']  = '';
+                $dirs['subdir'] = '';
+                return $dirs;
+            };
+            add_filter( 'upload_dir', $custom_dir );
+            $upload_overrides = array(
+                'test_form' => false,
+                'mimes'     => array( 'pdf' => 'application/pdf' ),
+            );
+            $movefile = wp_handle_upload( $_FILES['bail_pdf'], $upload_overrides );
+            remove_filter( 'upload_dir', $custom_dir );
+
+            if ( $movefile && empty( $movefile['error'] ) ) {
                 Gerance_DB::update( 'baux', $id, array(
-                    'pdf_signe_chemin' => $dest,
+                    'pdf_signe_chemin' => $movefile['file'],
                     'pdf_signe_taille' => (int) ( $_FILES['bail_pdf']['size'] ?? 0 ),
                     'pdf_signe_date'   => current_time( 'mysql' ),
                 ) );
                 Gerance_Flash::success( 'PDF signé téléversé.' );
             } else {
-                Gerance_Flash::error( 'Échec du téléversement.' );
+                $err_msg = $movefile['error'] ?? 'Échec du téléversement.';
+                Gerance_Flash::error( 'Échec du téléversement : ' . esc_html( $err_msg ) );
             }
         }
         wp_safe_redirect( Gerance_Frontend::url( 'baux', 'modifier', $id ) );
         exit;
     }
 
-    // -- v0.8.1 — Suppression du PDF signé -----------------
+    // -- Suppression du PDF signé -----------------
     if ( $action === 'pdf-delete' && $id ) {
         Gerance_Form::verify_nonce( 'delete_bail_pdf_' . $id, $base_url );
         $bail = Gerance_DB::get_row( 'baux', $id );
@@ -245,7 +300,7 @@ if ( Gerance_Form::is_post() ) {
         exit;
     }
 
-    // -- v0.8.1 — Avenants : création ----------------------
+    // -- Avenants : création ----------------------
     if ( $action === 'avenant-add' && $id ) {
         Gerance_Form::verify_nonce( 'add_avenant_' . $id, Gerance_Frontend::url( 'baux', 'modifier', $id ) );
         $data = array(
@@ -260,10 +315,33 @@ if ( Gerance_Form::is_post() ) {
             $up = gerance_uploads_dir();
             $sub = $up . '/baux/' . $id . '/avenants';
             if ( ! is_dir( $sub ) ) wp_mkdir_p( $sub );
-            $orig = sanitize_file_name( $_FILES['avenant_doc']['name'] );
-            $dest = $sub . '/' . time() . '_' . $orig;
-            if ( move_uploaded_file( $_FILES['avenant_doc']['tmp_name'], $dest ) ) {
-                $data['document_path'] = $dest;
+
+            // Utilisation de wp_handle_upload() pour passer par les sécurités WordPress.
+            if ( ! function_exists( 'wp_handle_upload' ) ) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
+            $custom_dir = function( $dirs ) use ( $sub ) {
+                $dirs['path'] = $sub;
+                $dirs['url']  = '';
+                $dirs['subdir'] = '';
+                return $dirs;
+            };
+            add_filter( 'upload_dir', $custom_dir );
+            $upload_overrides = array(
+                'test_form' => false,
+                'mimes'     => array(
+                    'pdf'      => 'application/pdf',
+                    'doc'      => 'application/msword',
+                    'docx'     => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    'jpg|jpeg' => 'image/jpeg',
+                    'png'      => 'image/png',
+                ),
+            );
+            $movefile = wp_handle_upload( $_FILES['avenant_doc'], $upload_overrides );
+            remove_filter( 'upload_dir', $custom_dir );
+
+            if ( $movefile && empty( $movefile['error'] ) ) {
+                $data['document_path'] = $movefile['file'];
             }
         }
         Gerance_DB::insert( 'baux_avenants', $data );
@@ -280,7 +358,7 @@ if ( Gerance_Form::is_post() ) {
         exit;
     }
 
-    // -- v0.8.1 — Avenants : suppression -------------------
+    // -- Avenants : suppression -------------------
     if ( $action === 'avenant-delete' && $id ) {
         Gerance_Form::verify_nonce( 'delete_avenant_' . $id, $base_url );
         $av = Gerance_DB::get_row( 'baux_avenants', $id );
@@ -315,6 +393,8 @@ if ( $action === 'nouveau' || ( in_array( $action, array( 'modifier', 'voir' ), 
             'date_sortie'              => '',
             'loyer_mensuel_net'        => '',
             'acompte_mensuel_charges'  => '',
+            'solde_report_provision'   => '',
+            'solde_report_date'        => '',
             'garantie_montant'         => '',
             'garantie_banque'          => '',
             'indexation_ispc'          => 0,
@@ -505,6 +585,31 @@ if ( $action === 'nouveau' || ( in_array( $action, array( 'modifier', 'voir' ), 
                     </div>
                 </div>
                 <div class="row g-3 mt-1">
+                    <div class="col-md-4">
+                        <label class="form-label">Solde de provision reporté (CHF)</label>
+                        <input type="text" inputmode="decimal" name="solde_report_provision"
+                               value="<?php echo Gerance_Form::val( $entity['solde_report_provision'] ); ?>"
+                               class="form-control text-end <?php echo Gerance_Form::field_class( $errors, 'solde_report_provision', '' ); ?>"
+                               placeholder="0.00">
+                        <?php Gerance_Form::field_error( $errors, 'solde_report_provision' ); ?>
+                        <div class="form-text">
+                            Solde de provisions apporté au démarrage de la gestion. Positif = crédit
+                            en faveur du locataire (réduit son solde) ; négatif = arriéré reporté.
+                        </div>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Date d'effet du report</label>
+                        <input type="date" name="solde_report_date"
+                               value="<?php echo Gerance_Form::val( $entity['solde_report_date'] ); ?>"
+                               class="form-control <?php echo Gerance_Form::field_class( $errors, 'solde_report_date', '' ); ?>">
+                        <?php Gerance_Form::field_error( $errors, 'solde_report_date' ); ?>
+                        <div class="form-text">
+                            Le report est appliqué au décompte dont la période contient cette date
+                            (typiquement le début de votre premier exercice). Laisser vide si aucun report.
+                        </div>
+                    </div>
+                </div>
+                <div class="row g-3 mt-1">
                     <div class="col-md-6">
                         <div class="form-check">
                             <input type="checkbox" name="indexation_ispc" value="1"
@@ -619,7 +724,7 @@ if ( $action === 'nouveau' || ( in_array( $action, array( 'modifier', 'voir' ), 
 
         <?php
         // ----------------------------------------------------
-        // v0.8.1 — Section : PDF signé du bail
+        // Section : PDF signé du bail
         // ----------------------------------------------------
         $a_pdf_signe = ! empty( $entity['pdf_signe_chemin'] ) && file_exists( $entity['pdf_signe_chemin'] );
         ?>
@@ -675,7 +780,7 @@ if ( $action === 'nouveau' || ( in_array( $action, array( 'modifier', 'voir' ), 
 
         <?php
         // ----------------------------------------------------
-        // v0.8.1 — Section : Générer un bail libre A4
+        // Section : Générer un bail libre A4
         // ----------------------------------------------------
         $clauses = Gerance_Bail_Generator::clauses_disponibles();
         ?>
@@ -720,11 +825,40 @@ if ( $action === 'nouveau' || ( in_array( $action, array( 'modifier', 'voir' ), 
 
         <?php
         // ----------------------------------------------------
-        // v0.8.1 — Section : Avenants au bail
+        // Section : Document "Ordre permanent" pour le locataire
+        // ----------------------------------------------------
+        ?>
+        <div class="card mb-3" id="ordre-permanent">
+            <div class="card-header"><span><i class="bi bi-arrow-repeat"></i> Document « Ordre permanent » pour le locataire</span></div>
+            <div class="card-body">
+                <p class="text-muted small">
+                    Génère un document A4 imprimable destiné au locataire, contenant toutes les informations
+                    nécessaires pour mettre en place un <strong>ordre permanent</strong> dans son e-banking :
+                    coordonnées du bailleur, IBAN, montant mensuel, référence SCOR (ISO 11649) stable
+                    et mode d'emploi des principales banques suisses.
+                </p>
+                <p class="text-muted small mb-3">
+                    <strong>Avantage pour vous :</strong> le locataire vire automatiquement chaque mois,
+                    et la référence SCOR permet à 100gérance d'identifier le bail lors du rapprochement
+                    bancaire CAMT 053. Plus de loyers en retard pour cause d'oubli.
+                </p>
+                <a href="<?php echo esc_url( Gerance_Frontend::url( 'baux', 'ordre-permanent', $id ) ); ?>"
+                   target="_blank" class="btn btn-primary">
+                    <i class="bi bi-file-earmark-text"></i> Générer le document
+                </a>
+                <span class="text-muted small ms-2">
+                    Date d'exécution suggérée : le <strong>25 du mois</strong>
+                </span>
+            </div>
+        </div>
+
+        <?php
+        // ----------------------------------------------------
+        // Section : Avenants au bail
         // ----------------------------------------------------
         global $wpdb;
         $avenants = $wpdb->get_results( $wpdb->prepare(
-            "SELECT * FROM " . Gerance_DB::table( 'baux_avenants' ) . " WHERE bail_id = %d ORDER BY date_avenant DESC, id DESC", $id
+            "SELECT * FROM " . Gerance_DB::table( 'baux_avenants' ) . " WHERE bail_id = %d" . Gerance_Tenant::clause() . " ORDER BY date_avenant DESC, id DESC", $id
         ), ARRAY_A );
 
         $natures_avenants = array(

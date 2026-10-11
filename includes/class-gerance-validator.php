@@ -34,6 +34,25 @@ class Gerance_Validator {
             $errors['surface_totale_m2'] = 'La surface ne peut pas être négative.';
         }
 
+        if ( isset( $data['exercice_mois_debut'] ) ) {
+            $m = (int) $data['exercice_mois_debut'];
+            if ( $m < 1 || $m > 12 ) {
+                $errors['exercice_mois_debut'] = 'Le mois de début d\'exercice doit être compris entre 1 et 12.';
+            }
+        }
+        if ( isset( $data['exercice_jour_debut'] ) ) {
+            $j = (int) $data['exercice_jour_debut'];
+            if ( $j < 1 || $j > 31 ) {
+                $errors['exercice_jour_debut'] = 'Le jour de début d\'exercice doit être compris entre 1 et 31.';
+            }
+        }
+        if ( isset( $data['frais_gestion_taux'] ) && $data['frais_gestion_taux'] !== '' ) {
+            $t = (float) $data['frais_gestion_taux'];
+            if ( $t < 0 || $t > 100 ) {
+                $errors['frais_gestion_taux'] = 'Le taux de frais de gestion doit être compris entre 0 et 100 %.';
+            }
+        }
+
         return $errors;
     }
 
@@ -130,6 +149,20 @@ class Gerance_Validator {
         return $errors;
     }
 
+    public static function poste_charge( $data ) {
+        $errors = array();
+
+        if ( empty( $data['immeuble_id'] ) ) {
+            $errors['immeuble_id'] = 'L\'immeuble de rattachement est obligatoire.';
+        }
+
+        if ( empty( $data['nom'] ) ) {
+            $errors['nom'] = 'Le nom du poste de charge est obligatoire.';
+        }
+
+        return $errors;
+    }
+
     /**
      * Vérifie qu'une matrice de répartition somme à 100 % (à 0,01 % près).
      *
@@ -198,6 +231,12 @@ class Gerance_Validator {
             if ( (float) $data['acompte_mensuel_charges'] < 0 ) {
                 $errors['acompte_mensuel_charges'] = 'L\'acompte ne peut pas être négatif.';
             }
+        }
+        // Un solde de provision reporté non nul doit porter une date d'effet,
+        // sinon il ne serait jamais appliqué à un décompte.
+        $srp = isset( $data['solde_report_provision'] ) ? (float) $data['solde_report_provision'] : 0.0;
+        if ( abs( $srp ) > 0.001 && empty( $data['solde_report_date'] ) ) {
+            $errors['solde_report_date'] = 'Indiquez la date d\'effet du solde de provision reporté (sinon il ne sera appliqué à aucun décompte).';
         }
         if ( isset( $data['garantie_montant'] ) && $data['garantie_montant'] !== null && $data['garantie_montant'] !== '' ) {
             if ( (float) $data['garantie_montant'] < 0 ) {
@@ -271,6 +310,14 @@ class Gerance_Validator {
         if ( $pct <= 0 || $pct > 100 ) {
             $errors['pourcentage'] = 'Pourcentage requis entre 0 (exclu) et 100 (inclus).';
         }
+        // Période de couverture (charge de flux) : les deux bornes vont ensemble.
+        $pd = ! empty( $imp['periode_debut'] ) ? $imp['periode_debut'] : '';
+        $pf = ! empty( $imp['periode_fin'] )   ? $imp['periode_fin']   : '';
+        if ( ( $pd && ! $pf ) || ( $pf && ! $pd ) ) {
+            $errors['periode'] = 'Période de couverture : renseignez les deux bornes, ou aucune (charge ponctuelle).';
+        } elseif ( $pd && $pf && $pf < $pd ) {
+            $errors['periode'] = 'La fin de la période de couverture doit être postérieure ou égale au début.';
+        }
         return $errors;
     }
 
@@ -303,6 +350,31 @@ class Gerance_Validator {
     /**
      * Validation d'un encaissement.
      */
+    /**
+     * Validation d'une écriture de gestion (mouvement libre).
+     */
+    public static function mouvement( $data ) {
+        $errors = array();
+        if ( empty( $data['date_ecriture'] ) ) {
+            $errors['date_ecriture'] = 'La date d\'écriture est obligatoire.';
+        }
+        $types = array_keys( Gerance_DB::types_mouvement() );
+        if ( empty( $data['type'] ) || ! in_array( $data['type'], $types, true ) ) {
+            $errors['type'] = 'Type de mouvement invalide.';
+        }
+        if ( ! isset( $data['libelle'] ) || trim( (string) $data['libelle'] ) === '' ) {
+            $errors['libelle'] = 'Un libellé est requis.';
+        }
+        if ( (float) ( $data['montant'] ?? 0 ) <= 0 ) {
+            $errors['montant'] = 'Le montant doit être supérieur à zéro.';
+        }
+        $statuts = array( 'valide', 'a_verifier', 'annule' );
+        if ( ! empty( $data['statut'] ) && ! in_array( $data['statut'], $statuts, true ) ) {
+            $errors['statut'] = 'Statut invalide.';
+        }
+        return $errors;
+    }
+
     public static function encaissement( $data ) {
         $errors = array();
         if ( empty( $data['bail_id'] ) ) {
@@ -316,7 +388,10 @@ class Gerance_Validator {
                 $errors['mois_concerne'] = 'Format attendu : AAAA-MM (ex. 2026-07).';
             }
         }
-        foreach ( array( 'montant_loyer', 'montant_acompte', 'montant_autres' ) as $champ ) {
+        // Loyer et acompte ne peuvent pas être négatifs. En revanche « autres »
+        // accepte une valeur négative : c'est le support des écritures libres
+        // sortantes (remboursement au locataire : trop-perçu de charges, etc.).
+        foreach ( array( 'montant_loyer', 'montant_acompte' ) as $champ ) {
             if ( isset( $data[ $champ ] ) && $data[ $champ ] !== null && $data[ $champ ] !== '' ) {
                 if ( (float) $data[ $champ ] < 0 ) {
                     $errors[ $champ ] = 'Le montant ne peut pas être négatif.';
@@ -326,10 +401,12 @@ class Gerance_Validator {
         $total = (float) ( $data['montant_loyer'] ?? 0 )
                + (float) ( $data['montant_acompte'] ?? 0 )
                + (float) ( $data['montant_autres'] ?? 0 );
-        if ( $total <= 0 ) {
-            $errors['montant_loyer'] = 'Au moins un montant doit être positif.';
+        // Le total net doit être non nul (un encaissement entrant est positif,
+        // un remboursement pur est négatif).
+        if ( abs( $total ) < 0.005 ) {
+            $errors['montant_loyer'] = 'Le total de l\'écriture ne peut pas être nul.';
         }
-        $modes = array( 'virement', 'chq', 'cash', 'lsv', 'compensation', 'autre' );
+        $modes = array( 'virement', 'chq', 'cash', 'lsv', 'compensation', 'reprise', 'autre' );
         if ( ! empty( $data['mode'] ) && ! in_array( $data['mode'], $modes, true ) ) {
             $errors['mode'] = 'Mode invalide.';
         }

@@ -100,11 +100,19 @@ class Gerance_Form {
         if ( ! isset( $_POST[ $key ] ) ) {
             return $default;
         }
-        $raw = trim( (string) wp_unslash( $_POST[ $key ] ) );
+        return self::to_decimal( wp_unslash( $_POST[ $key ] ), $default );
+    }
+
+    /**
+     * Convertit une valeur brute (chaîne) en float suisse-tolérant :
+     * accepte la virgule décimale et les séparateurs de milliers
+     * (espace, espace insécable, apostrophe). Retourne $default si vide/invalide.
+     */
+    public static function to_decimal( $raw, $default = null ) {
+        $raw = trim( (string) $raw );
         if ( $raw === '' ) {
             return $default;
         }
-        // Tolère virgule décimale, séparateur de milliers (espace ou apostrophe)
         $clean = str_replace( array( ' ', "'", "\xc2\xa0" ), '', $raw );
         $clean = str_replace( ',', '.', $clean );
         if ( ! is_numeric( $clean ) ) {

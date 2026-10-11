@@ -155,11 +155,8 @@ if ( $action === 'nouveau' || ( $action === 'modifier' && $id ) ) {
             exit;
         }
         // Charger les lignes existantes : array bien_id => pct
-        $rows = Gerance_DB::get_lignes_cle( $id );
-        $lignes_db = array();
-        foreach ( $rows as $r ) {
-            $lignes_db[ (int) $r['bien_id'] ] = (float) $r['pourcentage'];
-        }
+        // get_lignes_cle() renvoie déjà le format attendu ([bien_id => pourcentage_float]).
+        $lignes_db = Gerance_DB::get_lignes_cle( $id );
     }
 
     // Repopulation après erreurs validation
@@ -460,12 +457,9 @@ if ( $filter_immeuble ) {
     $where['immeuble_id'] = $filter_immeuble;
 }
 
-$cles = Gerance_DB::get_rows( 'cles_repartition', array(
-    'where'    => $where,
-    'order_by' => 'nom',
-) );
+$cles = Gerance_DB::get_rows( 'cles_repartition', $where, 'nom ASC' );
 
-$immeubles = Gerance_DB::get_rows( 'immeubles', array( 'order_by' => 'nom' ) );
+$immeubles = Gerance_DB::get_rows( 'immeubles', array(), 'nom ASC' );
 $immeubles_map = array();
 foreach ( $immeubles as $im ) { $immeubles_map[ (int) $im['id'] ] = $im; }
 ?>
@@ -526,9 +520,9 @@ foreach ( $immeubles as $im ) { $immeubles_map[ (int) $im['id'] ] = $im; }
                     <?php foreach ( $cles as $c ) :
                         $cid = (int) $c['id'];
                         $rows = Gerance_DB::get_lignes_cle( $cid );
-                        $somme = 0.0;
-                        foreach ( $rows as $r ) { $somme += (float) $r['pourcentage']; }
-                        $somme = round( $somme, 4 );
+                        // get_lignes_cle() renvoie un tableau [bien_id => pourcentage_float],
+                        // donc la somme se fait directement avec array_sum.
+                        $somme = round( array_sum( $rows ), 4 );
                         $is_valide = abs( $somme - 100.0 ) < 0.0001;
                         $imm = isset( $immeubles_map[ (int) $c['immeuble_id'] ] )
                             ? $immeubles_map[ (int) $c['immeuble_id'] ]['nom']

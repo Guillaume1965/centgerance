@@ -107,9 +107,27 @@ class Gerance_Frontend {
         $id_raw = get_query_var( 'gerance_id' );
         $this->current_id = $id_raw !== '' && $id_raw !== null ? (int) $id_raw : null;
 
-        // Auth obligatoire sauf pour la page login
-        if ( $page !== 'login' ) {
+        // Auth obligatoire sauf pour les pages publiques (login ; le
+        // compagnon SaaS en ajoute : inscription, confirmation, mot de passe)
+        $public_pages = apply_filters( 'gerance_public_pages', array( 'login' ) );
+        if ( ! in_array( $page, $public_pages, true ) ) {
             Gerance_Auth::require_auth();
+
+            // v1.1.0 — Changement de compte courant (sélecteur de la barre latérale)
+            if ( isset( $_POST['gerance_switch_compte'] ) && wp_verify_nonce( $_POST['_wpnonce'] ?? '', 'gerance_switch_compte' ) ) {
+                Gerance_Tenant::switch_to( (int) $_POST['gerance_switch_compte'] );
+                self::redirect( self::url( 'dashboard' ) );
+            }
+
+            // v1.1.0 — Rôle « lecture » : aucune écriture. Gate central sur
+            // toute soumission de formulaire (les pages traitent $_POST).
+            if ( ! empty( $_POST ) && ! Gerance_Auth::can_write() ) {
+                Gerance_Flash::error( 'Votre accès à ce compte est en lecture seule.' );
+                self::redirect( self::url( $page ) );
+            }
+
+            // Point d'extension du compagnon (onboarding, compte suspendu…)
+            do_action( 'gerance_before_render', $page, $this->current_action, $this->current_id );
         }
 
         // Désactiver le cache éventuel
@@ -130,8 +148,21 @@ class Gerance_Frontend {
      * (dont Location:) avant de flusher le buffer ; le navigateur suivra le
      * redirect et le HTML bufferisé sera ignoré.
      */
+    /**
+     * Résout le fichier d'une page : le compagnon peut fournir ou remplacer
+     * une page via le filtre gerance_page_file (chemin absolu ou '').
+     */
+    public static function page_file( $page ) {
+        $file = GERANCE_PLUGIN_DIR . 'frontend/pages/' . $page . '.php';
+        $override = apply_filters( 'gerance_page_file', '', $page );
+        if ( $override && file_exists( $override ) ) {
+            return $override;
+        }
+        return $file;
+    }
+
     private function render_page( $page ) {
-        $page_file = GERANCE_PLUGIN_DIR . 'frontend/pages/' . $page . '.php';
+        $page_file = self::page_file( $page );
 
         if ( ! file_exists( $page_file ) ) {
             status_header( 404 );

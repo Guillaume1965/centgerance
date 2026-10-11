@@ -2,7 +2,8 @@
 /**
  * Installeur du plugin gerance.
  *
- * Crée les 14 tables MySQL à l'activation, gère les mises à jour ultérieures.
+ * Crée les tables MySQL à l'activation, gère les mises à jour ultérieures.
+ * v1.1.0 : modèle multi-comptes (compte_id sur toutes les tables métier).
  *
  * @package Gerance
  */
@@ -19,10 +20,11 @@ class Gerance_Installer {
     public static function activate() {
         self::create_tables();
         self::create_uploads_dir();
+        self::migrate_to_comptes();
         update_option( 'gerance_db_version', GERANCE_DB_VERSION );
         // Pré-remplissage des options par défaut si pas encore définies
         self::seed_default_settings();
-        self::seed_lettres_modeles();
+        self::seed_lettres_modeles( Gerance_Tenant::COMPTE_DEFAUT );
     }
 
     /**
@@ -62,9 +64,11 @@ class Gerance_Installer {
         $installed = get_option( 'gerance_db_version' );
         if ( $installed !== GERANCE_DB_VERSION ) {
             self::create_tables();
+            self::create_uploads_dir();
+            self::migrate_to_comptes();
             update_option( 'gerance_db_version', GERANCE_DB_VERSION );
             self::seed_default_settings();
-            self::seed_lettres_modeles();
+            self::seed_lettres_modeles( Gerance_Tenant::COMPTE_DEFAUT );
         }
     }
 
@@ -72,16 +76,17 @@ class Gerance_Installer {
      * Crée le dossier d'uploads dédié.
      */
     private static function create_uploads_dir() {
-        $dir = gerance_uploads_dir();
-        $scans = $dir . 'scans/';
-        if ( ! file_exists( $scans ) ) {
-            wp_mkdir_p( $scans );
-        }
+        $dir = gerance_uploads_base_dir();
 
-        // Protection contre l'accès direct via .htaccess
+        // v1.1.0 — Aucun accès direct : les fichiers (scans, PDF de baux,
+        // pièces de sinistres) sont servis par les pages du plugin après
+        // contrôle du compte. Syntaxes Apache 2.2 et 2.4.
         $htaccess = $dir . '.htaccess';
-        if ( ! file_exists( $htaccess ) ) {
-            file_put_contents( $htaccess, "Options -Indexes\n<FilesMatch \"\\.(php|phtml|php3|php4|php5|phps)$\">\nDeny from all\n</FilesMatch>\n" );
+        $rules = "Options -Indexes\n"
+               . "<IfModule mod_authz_core.c>\n  Require all denied\n</IfModule>\n"
+               . "<IfModule !mod_authz_core.c>\n  Order deny,allow\n  Deny from all\n</IfModule>\n";
+        if ( ! file_exists( $htaccess ) || strpos( (string) file_get_contents( $htaccess ), 'Require all denied' ) === false ) {
+            file_put_contents( $htaccess, $rules );
         }
 
         // index.html vide pour empêcher le listage
@@ -110,6 +115,7 @@ class Gerance_Installer {
         // Table : immeubles
         $sql = "CREATE TABLE {$prefix}immeubles (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             nom VARCHAR(255) NOT NULL,
             adresse VARCHAR(255) NOT NULL DEFAULT '',
             code_postal VARCHAR(20) NOT NULL DEFAULT '',
@@ -121,19 +127,49 @@ class Gerance_Installer {
             n_police_ecap VARCHAR(100) NULL DEFAULT NULL,
             date_construction VARCHAR(10) NULL DEFAULT NULL,
             surface_totale_m2 DECIMAL(8,2) NULL DEFAULT NULL,
+            exercice_mois_debut TINYINT UNSIGNED NOT NULL DEFAULT 1,
+            exercice_jour_debut TINYINT UNSIGNED NOT NULL DEFAULT 1,
+            frais_gestion_taux DECIMAL(5,2) NOT NULL DEFAULT 1.50,
             proprietaires TEXT NULL,
             notes TEXT NULL,
             visible TINYINT(1) NOT NULL DEFAULT 1,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY visible (visible)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        // Table : exercices explicites d'un immeuble (calendrier de charges).
+        // Chaque ligne fige une période concrète [date_debut, date_fin]. En
+        // l'absence de toute ligne, l'immeuble suit son ancre (exercice_mois_debut
+        // / exercice_jour_debut), 12 mois, répétée à l'infini. Dès qu'au moins une
+        // ligne existe, le calendrier est piloté par ces exercices explicites :
+        // au-delà du dernier, on tuile 12 mois depuis sa fin (nouvelle norme) ;
+        // en deçà du premier, on tuile 12 mois se terminant la veille de son début.
+        // Un exercice explicite peut faire MOINS de 12 mois (pont de recalage).
+        $sql = "CREATE TABLE {$prefix}exercices (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
+            immeuble_id INT UNSIGNED NOT NULL,
+            date_debut DATE NOT NULL,
+            date_fin DATE NOT NULL,
+            libelle VARCHAR(150) NOT NULL DEFAULT '',
+            notes TEXT NULL,
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY compte_id (compte_id),
+            KEY immeuble_id (immeuble_id),
+            KEY date_debut (date_debut)
         ) $charset_collate;";
         dbDelta( $sql );
 
         // Table : biens
         $sql = "CREATE TABLE {$prefix}biens (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             immeuble_id INT UNSIGNED NOT NULL,
             n_interne VARCHAR(50) NOT NULL DEFAULT '',
             designation VARCHAR(255) NOT NULL,
@@ -146,6 +182,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY immeuble_id (immeuble_id),
             KEY type (type)
         ) $charset_collate;";
@@ -154,6 +191,7 @@ class Gerance_Installer {
         // Table : personnes (locataires, anciens locataires, contacts divers)
         $sql = "CREATE TABLE {$prefix}personnes (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             nom VARCHAR(150) NOT NULL,
             prenom VARCHAR(150) NOT NULL DEFAULT '',
             adresse VARCHAR(255) NULL DEFAULT NULL,
@@ -169,6 +207,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY role (role),
             KEY nom (nom)
         ) $charset_collate;";
@@ -177,6 +216,7 @@ class Gerance_Installer {
         // Table : fournisseurs (émetteurs des factures)
         $sql = "CREATE TABLE {$prefix}fournisseurs (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             raison_sociale VARCHAR(255) NOT NULL,
             adresse VARCHAR(255) NULL DEFAULT NULL,
             code_postal VARCHAR(20) NULL DEFAULT NULL,
@@ -193,6 +233,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY type (type),
             KEY raison_sociale (raison_sociale)
         ) $charset_collate;";
@@ -205,12 +246,15 @@ class Gerance_Installer {
         // Table : baux
         $sql = "CREATE TABLE {$prefix}baux (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             bien_id INT UNSIGNED NOT NULL,
             personne_id INT UNSIGNED NOT NULL,
             date_entree DATE NOT NULL,
             date_sortie DATE NULL DEFAULT NULL,
             loyer_mensuel_net DECIMAL(10,2) NOT NULL DEFAULT 0,
             acompte_mensuel_charges DECIMAL(10,2) NOT NULL DEFAULT 0,
+            solde_report_provision DECIMAL(10,2) NOT NULL DEFAULT 0,
+            solde_report_date DATE NULL DEFAULT NULL,
             garantie_montant DECIMAL(10,2) NULL DEFAULT NULL,
             garantie_banque VARCHAR(255) NULL DEFAULT NULL,
             indexation_ispc TINYINT(1) NOT NULL DEFAULT 0,
@@ -229,6 +273,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY bien_id (bien_id),
             KEY personne_id (personne_id),
             KEY statut (statut),
@@ -239,6 +284,7 @@ class Gerance_Installer {
         // Table : avenants aux baux
         $sql = "CREATE TABLE {$prefix}baux_avenants (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             bail_id INT UNSIGNED NOT NULL,
             date_avenant DATE NOT NULL,
             nature VARCHAR(50) NOT NULL,
@@ -248,6 +294,7 @@ class Gerance_Installer {
             document_path VARCHAR(500) NULL DEFAULT NULL,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY bail_id (bail_id),
             KEY date_avenant (date_avenant)
         ) $charset_collate;";
@@ -260,6 +307,7 @@ class Gerance_Installer {
         // Table : encaissements (loyers et acomptes reçus)
         $sql = "CREATE TABLE {$prefix}encaissements (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             bail_id INT UNSIGNED NOT NULL,
             date_ecriture DATE NOT NULL,
             date_valeur_banque DATE NULL DEFAULT NULL,
@@ -269,11 +317,13 @@ class Gerance_Installer {
             montant_autres DECIMAL(10,2) NOT NULL DEFAULT 0,
             mode VARCHAR(30) NOT NULL DEFAULT 'virement',
             reference_bancaire VARCHAR(100) NULL DEFAULT NULL,
+            libelle VARCHAR(255) NULL DEFAULT NULL,
             note TEXT NULL,
             statut VARCHAR(20) NOT NULL DEFAULT 'valide',
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY bail_id (bail_id),
             KEY date_ecriture (date_ecriture),
             KEY mois_concerne (mois_concerne),
@@ -281,9 +331,36 @@ class Gerance_Installer {
         ) $charset_collate;";
         dbDelta( $sql );
 
+        // Table : mouvements (écritures de gestion libres, hors loyer et hors
+        // facture fournisseur : produits/charges divers et mouvements de
+        // trésorerie propriétaire — prélèvements et apports).
+        $sql = "CREATE TABLE {$prefix}mouvements (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
+            immeuble_id INT UNSIGNED NULL DEFAULT NULL,
+            date_ecriture DATE NOT NULL,
+            type VARCHAR(20) NOT NULL DEFAULT 'produit',
+            libelle VARCHAR(255) NOT NULL DEFAULT '',
+            montant DECIMAL(10,2) NOT NULL DEFAULT 0,
+            mode VARCHAR(30) NOT NULL DEFAULT 'virement',
+            reference VARCHAR(100) NULL DEFAULT NULL,
+            note TEXT NULL,
+            statut VARCHAR(20) NOT NULL DEFAULT 'valide',
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY compte_id (compte_id),
+            KEY immeuble_id (immeuble_id),
+            KEY date_ecriture (date_ecriture),
+            KEY type (type),
+            KEY statut (statut)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
         // Table : factures
         $sql = "CREATE TABLE {$prefix}factures (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             fournisseur_id INT UNSIGNED NOT NULL,
             immeuble_id INT UNSIGNED NULL DEFAULT NULL,
             bien_id INT UNSIGNED NULL DEFAULT NULL,
@@ -294,12 +371,14 @@ class Gerance_Installer {
             montant_ht DECIMAL(10,2) NULL DEFAULT NULL,
             tva_taux DECIMAL(5,2) NULL DEFAULT NULL,
             montant_ttc DECIMAL(10,2) NOT NULL DEFAULT 0,
+            categorie VARCHAR(50) NULL DEFAULT NULL,
             statut VARCHAR(20) NOT NULL DEFAULT 'en_attente',
             scan_path VARCHAR(500) NULL DEFAULT NULL,
             notes TEXT NULL,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY fournisseur_id (fournisseur_id),
             KEY immeuble_id (immeuble_id),
             KEY bien_id (bien_id),
@@ -311,17 +390,23 @@ class Gerance_Installer {
         // Table : lignes d'imputation des factures
         $sql = "CREATE TABLE {$prefix}factures_imputations (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             facture_id INT UNSIGNED NOT NULL,
             libelle VARCHAR(255) NOT NULL DEFAULT '',
             pourcentage DECIMAL(7,4) NOT NULL DEFAULT 0,
             recuperable TINYINT(1) NOT NULL DEFAULT 0,
             cle_repartition_id INT UNSIGNED NULL DEFAULT NULL,
             montant_calcule DECIMAL(10,2) NOT NULL DEFAULT 0,
+            periode_debut DATE NULL DEFAULT NULL,
+            periode_fin DATE NULL DEFAULT NULL,
             ordre INT UNSIGNED NOT NULL DEFAULT 0,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY facture_id (facture_id),
-            KEY cle_repartition_id (cle_repartition_id)
+            KEY cle_repartition_id (cle_repartition_id),
+            KEY periode_debut (periode_debut),
+            KEY periode_fin (periode_fin)
         ) $charset_collate;";
         dbDelta( $sql );
 
@@ -332,6 +417,7 @@ class Gerance_Installer {
         // Table : clés de répartition
         $sql = "CREATE TABLE {$prefix}cles_repartition (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             immeuble_id INT UNSIGNED NOT NULL,
             nom VARCHAR(150) NOT NULL,
             code VARCHAR(50) NOT NULL DEFAULT '',
@@ -341,6 +427,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY immeuble_id (immeuble_id),
             KEY code (code)
         ) $charset_collate;";
@@ -349,13 +436,61 @@ class Gerance_Installer {
         // Table : lignes de clé de répartition (un % par bien)
         $sql = "CREATE TABLE {$prefix}cles_repartition_lignes (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             cle_id INT UNSIGNED NOT NULL,
             bien_id INT UNSIGNED NOT NULL,
             pourcentage DECIMAL(7,4) NOT NULL DEFAULT 0,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             UNIQUE KEY uniq_cle_bien (cle_id, bien_id),
             KEY cle_id (cle_id),
             KEY bien_id (bien_id)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        // ============================================================
+        // Domaine : Postes de charge
+        // ============================================================
+
+        // Table : postes de charge — « facture équivalente » autonome qui agrège
+        // plusieurs frais saisis à la main (lignes libellé/référence/montant) et
+        // distribue leur somme via une clé de répartition, sans qu'aucune facture
+        // fournisseur n'ait à être saisie. Ex. « Chauffage » = combustible +
+        // ramonage + entretien brûleur + électricité pompe-brûleur + frais admin.
+        $sql = "CREATE TABLE {$prefix}postes_charges (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
+            immeuble_id INT UNSIGNED NOT NULL,
+            nom VARCHAR(150) NOT NULL,
+            code VARCHAR(50) NOT NULL DEFAULT '',
+            date_charge DATE NULL DEFAULT NULL,
+            cle_repartition_id INT UNSIGNED NULL DEFAULT NULL,
+            ordre INT UNSIGNED NOT NULL DEFAULT 0,
+            description TEXT NULL,
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY compte_id (compte_id),
+            KEY immeuble_id (immeuble_id),
+            KEY code (code),
+            KEY date_charge (date_charge),
+            KEY cle_repartition_id (cle_repartition_id)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        // Table : lignes d'un poste de charge (un frais = libellé + référence + montant)
+        $sql = "CREATE TABLE {$prefix}postes_charges_lignes (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
+            poste_id INT UNSIGNED NOT NULL,
+            libelle VARCHAR(255) NOT NULL DEFAULT '',
+            reference VARCHAR(100) NOT NULL DEFAULT '',
+            montant DECIMAL(10,2) NOT NULL DEFAULT 0,
+            ordre INT UNSIGNED NOT NULL DEFAULT 0,
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY compte_id (compte_id),
+            KEY poste_id (poste_id)
         ) $charset_collate;";
         dbDelta( $sql );
 
@@ -366,6 +501,7 @@ class Gerance_Installer {
         // Table : décomptes (un par exercice annuel)
         $sql = "CREATE TABLE {$prefix}decomptes (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             immeuble_id INT UNSIGNED NOT NULL,
             date_debut DATE NOT NULL,
             date_fin DATE NOT NULL,
@@ -377,6 +513,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY immeuble_id (immeuble_id),
             KEY date_debut (date_debut),
             KEY statut (statut)
@@ -386,6 +523,7 @@ class Gerance_Installer {
         // Table : lignes de décompte (un par bail/bien)
         $sql = "CREATE TABLE {$prefix}decomptes_lignes (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             decompte_id INT UNSIGNED NOT NULL,
             bail_id INT UNSIGNED NULL DEFAULT NULL,
             bien_id INT UNSIGNED NOT NULL,
@@ -396,6 +534,7 @@ class Gerance_Installer {
             detail_calcul LONGTEXT NULL,
             pdf_path VARCHAR(500) NULL DEFAULT NULL,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY decompte_id (decompte_id),
             KEY bail_id (bail_id),
             KEY bien_id (bien_id)
@@ -409,6 +548,7 @@ class Gerance_Installer {
         // Table : polices d'assurance
         $sql = "CREATE TABLE {$prefix}assurances (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             immeuble_id INT UNSIGNED NOT NULL,
             type VARCHAR(50) NOT NULL,
             compagnie VARCHAR(150) NOT NULL,
@@ -423,6 +563,7 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY immeuble_id (immeuble_id),
             KEY type (type),
             KEY statut (statut)
@@ -436,6 +577,7 @@ class Gerance_Installer {
         // Table : modèles de lettres (templates CRUD)
         $sql = "CREATE TABLE {$prefix}lettres_modeles (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             slug VARCHAR(80) NOT NULL,
             categorie VARCHAR(50) NOT NULL DEFAULT 'autre',
             titre VARCHAR(200) NOT NULL,
@@ -449,7 +591,8 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
-            UNIQUE KEY slug (slug),
+            KEY compte_id (compte_id),
+            UNIQUE KEY uniq_compte_slug (compte_id,slug),
             KEY categorie (categorie),
             KEY actif (actif)
         ) $charset_collate;";
@@ -458,6 +601,7 @@ class Gerance_Installer {
         // Table : historique des lettres envoyées
         $sql = "CREATE TABLE {$prefix}lettres_historique (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             modele_id INT UNSIGNED NULL DEFAULT NULL,
             modele_slug VARCHAR(80) NOT NULL DEFAULT '',
             bail_id INT UNSIGNED NULL DEFAULT NULL,
@@ -472,6 +616,7 @@ class Gerance_Installer {
             note TEXT NULL,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY modele_id (modele_id),
             KEY bail_id (bail_id),
             KEY personne_id (personne_id),
@@ -486,6 +631,7 @@ class Gerance_Installer {
         // Table : dossier sinistre (1 par incident)
         $sql = "CREATE TABLE {$prefix}sinistres (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             reference_interne VARCHAR(50) NOT NULL DEFAULT '',
             reference_assureur VARCHAR(100) NOT NULL DEFAULT '',
             type VARCHAR(50) NOT NULL DEFAULT 'autre',
@@ -514,7 +660,8 @@ class Gerance_Installer {
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
-            UNIQUE KEY reference_interne (reference_interne),
+            KEY compte_id (compte_id),
+            UNIQUE KEY uniq_compte_ref (compte_id,reference_interne),
             KEY immeuble_id (immeuble_id),
             KEY bien_id (bien_id),
             KEY bail_id (bail_id),
@@ -527,6 +674,7 @@ class Gerance_Installer {
         // Table : courriers échangés autour d'un sinistre
         $sql = "CREATE TABLE {$prefix}sinistres_courriers (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             sinistre_id INT UNSIGNED NOT NULL,
             sens VARCHAR(20) NOT NULL DEFAULT 'envoye',
             date_courrier DATE NULL DEFAULT NULL,
@@ -538,6 +686,7 @@ class Gerance_Installer {
             note TEXT NULL,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY sinistre_id (sinistre_id),
             KEY date_courrier (date_courrier)
         ) $charset_collate;";
@@ -546,6 +695,7 @@ class Gerance_Installer {
         // Table : pièces jointes du dossier sinistre (photos, devis, factures, expertises)
         $sql = "CREATE TABLE {$prefix}sinistres_pieces (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 1,
             sinistre_id INT UNSIGNED NOT NULL,
             type VARCHAR(50) NOT NULL DEFAULT 'autre',
             libelle VARCHAR(255) NOT NULL DEFAULT '',
@@ -558,10 +708,220 @@ class Gerance_Installer {
             note TEXT NULL,
             cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            KEY compte_id (compte_id),
             KEY sinistre_id (sinistre_id),
             KEY type (type)
         ) $charset_collate;";
         dbDelta( $sql );
+
+        // ============================================================
+        // v1.1.0 — Comptes (tenants), membres, réglages par compte, journal
+        // ============================================================
+
+        $sql = "CREATE TABLE {$prefix}comptes (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            nom VARCHAR(200) NOT NULL DEFAULT '',
+            statut VARCHAR(20) NOT NULL DEFAULT 'actif',
+            plan VARCHAR(30) NOT NULL DEFAULT 'gratuit',
+            plan_expire DATETIME NULL DEFAULT NULL,
+            quota_immeubles INT UNSIGNED NOT NULL DEFAULT 1,
+            owner_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            notes TEXT NULL,
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY statut (statut),
+            KEY owner_user_id (owner_user_id)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        $sql = "CREATE TABLE {$prefix}comptes_membres (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL,
+            user_id BIGINT UNSIGNED NOT NULL,
+            role VARCHAR(20) NOT NULL DEFAULT 'collaborateur',
+            actif TINYINT(1) NOT NULL DEFAULT 1,
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_compte_user (compte_id,user_id),
+            KEY user_id (user_id)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        $sql = "CREATE TABLE {$prefix}comptes_reglages (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL,
+            cle VARCHAR(80) NOT NULL,
+            valeur LONGTEXT NULL,
+            modifie_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_compte_cle (compte_id,cle)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        $sql = "CREATE TABLE {$prefix}journal (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            compte_id INT UNSIGNED NOT NULL DEFAULT 0,
+            user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            action VARCHAR(60) NOT NULL DEFAULT '',
+            objet_table VARCHAR(60) NOT NULL DEFAULT '',
+            objet_id INT UNSIGNED NOT NULL DEFAULT 0,
+            detail TEXT NULL,
+            ip VARCHAR(45) NOT NULL DEFAULT '',
+            cree_le DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY compte_date (compte_id,cree_le),
+            KEY user_id (user_id)
+        ) $charset_collate;";
+        dbDelta( $sql );
+
+        // Index UNIQUE globaux devenus composites (dbDelta ajoute mais ne
+        // supprime jamais un index) : on retire les anciens à la main.
+        self::drop_index_if_exists( $prefix . 'lettres_modeles', 'slug' );
+        self::drop_index_if_exists( $prefix . 'sinistres', 'reference_interne' );
+    }
+
+    /**
+     * Supprime un index s'il existe (idempotent, compatible MySQL ancien).
+     */
+    private static function drop_index_if_exists( $table, $index ) {
+        global $wpdb;
+        $exists = $wpdb->get_var( $wpdb->prepare(
+            "SELECT COUNT(*) FROM information_schema.STATISTICS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND INDEX_NAME = %s",
+            $table, $index
+        ) );
+        if ( $exists ) {
+            $wpdb->query( "ALTER TABLE `$table` DROP INDEX `$index`" );
+        }
+    }
+
+    /**
+     * Liste des tables métier portant compte_id (nom court).
+     */
+    public static function tenant_tables() {
+        return array(
+            'immeubles', 'exercices', 'biens', 'personnes', 'fournisseurs',
+            'baux', 'baux_avenants', 'encaissements', 'mouvements',
+            'factures', 'factures_imputations',
+            'cles_repartition', 'cles_repartition_lignes',
+            'postes_charges', 'postes_charges_lignes',
+            'decomptes', 'decomptes_lignes', 'assurances',
+            'lettres_modeles', 'lettres_historique',
+            'sinistres', 'sinistres_courriers', 'sinistres_pieces',
+        );
+    }
+
+    /**
+     * v1.1.0 — Migration d'une installation 1.0.x vers le modèle « comptes ».
+     *
+     * Idempotente. Une installation autonome devient le compte 1 :
+     *   1. création du compte 1 (nom = créancier ou nom du site) ;
+     *   2. compte_id = 1 sur toutes les lignes existantes (la colonne est
+     *      créée avec DEFAULT 1 par dbDelta, ceci couvre un ancien défaut) ;
+     *   3. réglages gerance_* de wp_options recopiés dans comptes_reglages ;
+     *   4. fichiers uploads/gerance/* déplacés dans uploads/gerance/c1/ ;
+     *   5. les administrateurs WordPress deviennent membres propriétaires
+     *      du compte 1 (les autres utilisateurs autorisés y accèdent via
+     *      le repli autonome de Gerance_Tenant).
+     */
+    public static function migrate_to_comptes() {
+        global $wpdb;
+        $tc = GERANCE_TABLE_PREFIX . 'comptes';
+        $defaut = Gerance_Tenant::COMPTE_DEFAUT;
+
+        $exists = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $tc WHERE id = %d", $defaut ) );
+        if ( ! $exists ) {
+            $nom = get_option( 'gerance_creancier_nom', '' );
+            if ( $nom === '' ) $nom = get_bloginfo( 'name' );
+            $wpdb->query( $wpdb->prepare(
+                "INSERT INTO $tc (id, nom, statut, plan, quota_immeubles, owner_user_id) VALUES (%d, %s, 'actif', 'autonome', 999999, 0)",
+                $defaut, (string) $nom
+            ) );
+        }
+
+        // 2. compte_id sur les lignes orphelines (0 ou NULL)
+        foreach ( self::tenant_tables() as $short ) {
+            $t = GERANCE_TABLE_PREFIX . $short;
+            $wpdb->query( $wpdb->prepare(
+                "UPDATE $t SET compte_id = %d WHERE compte_id IS NULL OR compte_id = 0", $defaut
+            ) );
+        }
+
+        // 3. réglages → comptes_reglages (une seule fois)
+        if ( ! get_option( 'gerance_reglages_migres' ) ) {
+            $tr = GERANCE_TABLE_PREFIX . 'comptes_reglages';
+            foreach ( array_keys( Gerance_Settings::fields() ) as $key ) {
+                $val = get_option( 'gerance_' . $key, null );
+                if ( $val === null || $val === '' ) continue;
+                $wpdb->query( $wpdb->prepare(
+                    "INSERT INTO $tr (compte_id, cle, valeur) VALUES (%d, %s, %s)
+                     ON DUPLICATE KEY UPDATE valeur = VALUES(valeur)",
+                    $defaut, $key, maybe_serialize( $val )
+                ) );
+            }
+            update_option( 'gerance_reglages_migres', GERANCE_DB_VERSION, false );
+        }
+
+        // 4. fichiers → sous-dossier du compte 1
+        self::migrate_uploads_to_compte( $defaut );
+
+        // 5. administrateurs → membres propriétaires
+        $tm = GERANCE_TABLE_PREFIX . 'comptes_membres';
+        $admins = get_users( array( 'role' => 'administrator', 'fields' => 'ID' ) );
+        foreach ( (array) $admins as $uid ) {
+            $wpdb->query( $wpdb->prepare(
+                "INSERT IGNORE INTO $tm (compte_id, user_id, role, actif) VALUES (%d, %d, 'proprietaire', 1)",
+                $defaut, (int) $uid
+            ) );
+        }
+    }
+
+    /**
+     * Déplace le contenu historique de uploads/gerance/ dans uploads/gerance/c{id}/.
+     * Idempotent : ne touche pas aux dossiers de compte (cN) déjà présents.
+     */
+    private static function migrate_uploads_to_compte( $compte_id ) {
+        $upload = wp_upload_dir();
+        $base = trailingslashit( $upload['basedir'] ) . 'gerance/';
+        if ( ! is_dir( $base ) ) return;
+        $target = $base . 'c' . (int) $compte_id . '/';
+        if ( ! is_dir( $target ) ) wp_mkdir_p( $target );
+        foreach ( scandir( $base ) as $entry ) {
+            if ( $entry === '.' || $entry === '..' ) continue;
+            if ( preg_match( '/^c\d+$/', $entry ) ) continue;
+            if ( in_array( $entry, array( '.htaccess', 'index.html' ), true ) ) continue;
+            $src = $base . $entry;
+            $dst = $target . $entry;
+            if ( file_exists( $dst ) ) continue;
+            @rename( $src, $dst );
+        }
+
+        // Chemins absolus stockés en base (PDF de baux, avenants, pièces de
+        // sinistres) : on les fait suivre. Idempotent (REPLACE ne touche pas
+        // un chemin déjà sous cN/).
+        global $wpdb;
+        $old = $base;
+        $new = $target;
+        foreach ( array(
+            array( 'baux', 'pdf_signe_chemin' ),
+            array( 'baux_avenants', 'document_path' ),
+            array( 'sinistres_pieces', 'fichier_chemin' ),
+        ) as $tc ) {
+            $t = GERANCE_TABLE_PREFIX . $tc[0];
+            $col = $tc[1];
+            $wpdb->query( $wpdb->prepare(
+                "UPDATE $t SET $col = REPLACE($col, %s, %s) WHERE compte_id = %d AND $col LIKE %s AND $col NOT LIKE %s",
+                $old, $new, (int) $compte_id, $wpdb->esc_like( $old ) . '%', $wpdb->esc_like( $new ) . '%'
+            ) );
+        }
+        $upload_url = trailingslashit( $upload['baseurl'] ) . 'gerance/';
+        $t = GERANCE_TABLE_PREFIX . 'sinistres_pieces';
+        $wpdb->query( $wpdb->prepare(
+            "UPDATE $t SET fichier_url = REPLACE(fichier_url, %s, %s) WHERE compte_id = %d AND fichier_url LIKE %s AND fichier_url NOT LIKE %s",
+            $upload_url, $upload_url . 'c' . (int) $compte_id . '/', (int) $compte_id,
+            $wpdb->esc_like( $upload_url ) . '%', $wpdb->esc_like( $upload_url . 'c' ) . '%'
+        ) );
     }
 
     /**
@@ -569,16 +929,19 @@ class Gerance_Installer {
      * Idempotent : ne touche pas aux modèles existants (l'utilisateur peut les éditer).
      * N'ajoute un modèle que s'il n'existe pas déjà avec ce slug.
      */
-    public static function seed_lettres_modeles() {
+    public static function seed_lettres_modeles( $compte_id = null ) {
         global $wpdb;
-        $table = $wpdb->prefix . 'gerance_lettres_modeles';
+        $table = GERANCE_TABLE_PREFIX . 'lettres_modeles';
+        $compte_id = $compte_id === null ? Gerance_Tenant::id() : (int) $compte_id;
+        if ( ! $compte_id ) return;
 
         $modeles = self::default_lettres_modeles();
         foreach ( $modeles as $m ) {
             $exists = $wpdb->get_var( $wpdb->prepare(
-                "SELECT id FROM $table WHERE slug = %s LIMIT 1", $m['slug']
+                "SELECT id FROM $table WHERE compte_id = %d AND slug = %s LIMIT 1", $compte_id, $m['slug']
             ) );
             if ( $exists ) continue;
+            $m['compte_id'] = $compte_id;
             $wpdb->insert( $table, $m );
         }
     }
@@ -663,6 +1026,28 @@ class Gerance_Installer {
                                . "À demander auprès de l'autorité cantonale compétente (en Suisse romande, généralement le Service de la consommation, le Bureau de conciliation, ou auprès de votre régie). Chaque canton dispose de sa propre formule.\n"
                                . "À chaque conjoint (Art. 266n CO) : si le bail porte sur le logement de la famille, la résiliation doit être notifiée séparément à chacun des conjoints.\n"
                                . "Envoi obligatoirement en recommandé. Conservez la preuve d'envoi.",
+            ),
+
+            // ============================================================
+            // INFORMATION — AJUSTEMENT DES PÉRIODES DE DÉCOMPTE DE CHARGES
+            // ============================================================
+            array(
+                'slug'        => 'info_ajustement_periode_charges',
+                'categorie'   => 'autre',
+                'titre'       => 'Information — ajustement des périodes de décompte de charges',
+                'description' => 'Courrier explicatif lors de la reprise en gestion directe : transition de la période de décompte des charges (12 mois de l\'ancienne gérance → un décompte de recadrage sur 11 mois → périodes annuelles décalées d\'un mois). Modèle informatif, entêtes auto-remplies.',
+                'objet'       => 'Ajustement des périodes de décompte des charges — {{immeuble_nom}}',
+                'recommande'  => 0,
+                'ordre'       => 90,
+                'corps'       => "Madame, Monsieur,\n\n"
+                               . "Depuis la reprise en gestion directe de l'immeuble {{immeuble_nom}}, nous simplifions le décompte des charges et souhaitons vous en informer en toute transparence.\n\n"
+                               . "Jusqu'à présent, les charges de votre logement ({{bien_designation}}) étaient décomptées sur une période de douze mois, telle qu'établie par l'ancienne gérance.\n\n"
+                               . "Afin d'aligner nos décomptes sur les périodes réelles de facturation de nos fournisseurs — en particulier les relevés Viteos (chauffage, eau, électricité) —, le prochain décompte de charges portera exceptionnellement sur onze mois. Cet ajustement unique nous permet de travailler sur des chiffres réels, sans recourir à des calculs de proratisation complexes et sources d'erreurs.\n\n"
+                               . "Par la suite, les décomptes reprendront un rythme annuel normal de douze mois, simplement décalé d'un mois par rapport aux périodes actuelles.\n\n"
+                               . "Vos acomptes mensuels de charges restent inchangés : seule la période de référence du décompte est adaptée. Aucune démarche n'est requise de votre part.\n\n"
+                               . "Nous restons à votre disposition pour tout complément d'information.\n\n"
+                               . "Nous vous prions d'agréer, Madame, Monsieur, l'expression de nos salutations distinguées.",
+                'mentions_legales' => null,
             ),
 
             // ============================================================

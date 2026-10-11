@@ -70,7 +70,7 @@ if ( Gerance_Form::is_post() ) {
         if ( empty( $errors ) ) {
             global $wpdb;
             $exists = $wpdb->get_var( $wpdb->prepare(
-                "SELECT id FROM " . Gerance_DB::table( 'lettres_modeles' ) . " WHERE slug = %s LIMIT 1",
+                "SELECT id FROM " . Gerance_DB::table( 'lettres_modeles' ) . " WHERE slug = %s" . Gerance_Tenant::clause() . " LIMIT 1",
                 $data['slug']
             ) );
             if ( $exists ) {
@@ -232,7 +232,7 @@ if ( $action === 'generer' && $id ) {
            FROM $tba ba
            LEFT JOIN $tb b ON b.id = ba.bien_id
            LEFT JOIN $tp p ON p.id = ba.personne_id
-          WHERE ba.statut = 'actif'
+          WHERE ba.statut = 'actif'" . Gerance_Tenant::clause( 'ba' ) . "
           ORDER BY p.nom ASC", ARRAY_A );
 
     $vars_libelles = array();
@@ -675,10 +675,3 @@ foreach ( $modeles as $m ) {
         </div>
     <?php endforeach; ?>
 <?php endif; ?>
-
-<div class="alert alert-info small mb-0">
-    <strong>v0.7.0 — Phase 7 (lettres-types) :</strong>
-    Cette livraison inclut les 3 modèles « impayés » prioritaires (rappel amiable, mise en demeure 257d CO, résiliation extraordinaire).
-    Les 9 autres modèles (modifications de loyer, vie du bail, EDL, restitution caution, etc.) suivront en v0.7.1 et v0.7.2.
-    Vous pouvez d'ores et déjà créer vos propres modèles ou modifier ceux existants — tout est éditable.
-</div>

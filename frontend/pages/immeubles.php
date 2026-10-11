@@ -52,6 +52,7 @@ if ( Gerance_Form::is_post() ) {
             exit;
         }
 
+        Gerance_DB::replace_exercices_immeuble( $id, array() ); // purge exercices explicites
         Gerance_DB::delete( 'immeubles', $id );
         Gerance_Flash::success( 'Immeuble « ' . $immeuble['nom'] . ' » supprimé.' );
         wp_safe_redirect( $base_url );
@@ -75,6 +76,9 @@ if ( Gerance_Form::is_post() ) {
             'n_police_ecap'      => Gerance_Form::post( 'n_police_ecap' ),
             'date_construction'  => Gerance_Form::post( 'date_construction' ),
             'surface_totale_m2'  => Gerance_Form::post_decimal( 'surface_totale_m2' ),
+            'exercice_mois_debut' => Gerance_Form::post_int( 'exercice_mois_debut' ) ?: 1,
+            'exercice_jour_debut' => Gerance_Form::post_int( 'exercice_jour_debut' ) ?: 1,
+            'frais_gestion_taux'  => (float) Gerance_Form::post_decimal( 'frais_gestion_taux' ),
             'proprietaires'      => Gerance_Form::post_textarea( 'proprietaires' ),
             'notes'              => Gerance_Form::post_textarea( 'notes' ),
             'visible'            => Gerance_Form::post_checkbox( 'visible' ),
@@ -82,17 +86,50 @@ if ( Gerance_Form::is_post() ) {
 
         $errors = Gerance_Validator::immeuble( $data );
 
+        // Exercices explicites soumis (facultatifs). Chaque ligne non vide doit
+        // porter les deux dates, cohérentes. Aucune ligne => mode ancre répétée.
+        $ex_raw = isset( $_POST['ex'] ) && is_array( $_POST['ex'] ) ? $_POST['ex'] : array();
+        $exercices_post = array();
+        foreach ( $ex_raw as $row ) {
+            $ed = isset( $row['date_debut'] ) ? sanitize_text_field( wp_unslash( $row['date_debut'] ) ) : '';
+            $ef = isset( $row['date_fin'] )   ? sanitize_text_field( wp_unslash( $row['date_fin'] ) )   : '';
+            $lib = isset( $row['libelle'] )   ? sanitize_text_field( wp_unslash( $row['libelle'] ) )     : '';
+            $ed = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $ed ) ? $ed : '';
+            $ef = preg_match( '/^\d{4}-\d{2}-\d{2}$/', $ef ) ? $ef : '';
+            if ( ! $ed && ! $ef && $lib === '' ) continue; // ligne vide ignorée
+            if ( ! $ed || ! $ef ) {
+                $errors['exercices'] = 'Chaque exercice renseigné doit porter une date de début ET de fin.';
+            } elseif ( $ef < $ed ) {
+                $errors['exercices'] = 'La fin d\'un exercice doit être postérieure ou égale à son début.';
+            }
+            $exercices_post[] = array( 'date_debut' => $ed, 'date_fin' => $ef, 'libelle' => $lib );
+        }
+        // Chevauchements entre exercices explicites (sur les lignes complètes).
+        if ( empty( $errors['exercices'] ) ) {
+            $complets = array_values( array_filter( $exercices_post, function ( $e ) { return $e['date_debut'] && $e['date_fin']; } ) );
+            usort( $complets, function ( $a, $b ) { return strcmp( $a['date_debut'], $b['date_debut'] ); } );
+            for ( $k = 1; $k < count( $complets ); $k++ ) {
+                if ( $complets[ $k ]['date_debut'] <= $complets[ $k - 1 ]['date_fin'] ) {
+                    $errors['exercices'] = 'Deux exercices se chevauchent : ' . $complets[ $k - 1 ]['date_debut'] . '→' . $complets[ $k - 1 ]['date_fin'] . ' et ' . $complets[ $k ]['date_debut'] . '→' . $complets[ $k ]['date_fin'] . '.';
+                    break;
+                }
+            }
+        }
+
         if ( empty( $errors ) ) {
             if ( $action === 'nouveau' ) {
                 $new_id = Gerance_DB::insert( 'immeubles', $data );
                 if ( $new_id ) {
+                    Gerance_DB::replace_exercices_immeuble( $new_id, $exercices_post );
                     Gerance_Flash::success( 'Immeuble « ' . $data['nom'] . ' » créé.' );
                     wp_safe_redirect( Gerance_Frontend::url( 'immeubles', 'modifier', $new_id ) );
                     exit;
                 }
-                Gerance_Flash::error( 'Échec de la création.' );
+                $err = Gerance_DB::last_error();
+                Gerance_Flash::error( is_wp_error( $err ) ? $err->get_error_message() : 'Échec de la création.' );
             } else {
                 Gerance_DB::update( 'immeubles', $id, $data );
+                Gerance_DB::replace_exercices_immeuble( $id, $exercices_post );
                 Gerance_Flash::success( 'Immeuble « ' . $data['nom'] . ' » mis à jour.' );
                 wp_safe_redirect( Gerance_Frontend::url( 'immeubles', 'modifier', $id ) );
                 exit;
@@ -127,6 +164,8 @@ if ( $action === 'nouveau' || $action === 'modifier' ) {
             'pays' => 'Suisse', 'n_parcelle' => '', 'valeur_ecap' => '',
             'indice_ecap' => '', 'n_police_ecap' => '', 'date_construction' => '',
             'surface_totale_m2' => '', 'proprietaires' => '', 'notes' => '',
+            'exercice_mois_debut' => 1, 'exercice_jour_debut' => 1,
+            'frais_gestion_taux' => 1.5,
             'visible' => 1,
         );
         $page_title = 'Nouvel immeuble';
@@ -216,7 +255,168 @@ if ( $action === 'nouveau' || $action === 'modifier' ) {
                        class="<?php echo esc_attr( Gerance_Form::field_class( $errors, 'surface_totale_m2' ) ); ?>">
                 <?php Gerance_Form::field_error( $errors, 'surface_totale_m2' ); ?>
             </div>
+
+            <div class="col-md-6">
+                <label class="form-label">Début de l'exercice de charges</label>
+                <?php
+                $ex_mois = isset( $immeuble['exercice_mois_debut'] ) ? (int) $immeuble['exercice_mois_debut'] : 1;
+                $ex_jour = isset( $immeuble['exercice_jour_debut'] ) ? (int) $immeuble['exercice_jour_debut'] : 1;
+                if ( $ex_mois < 1 || $ex_mois > 12 ) $ex_mois = 1;
+                if ( $ex_jour < 1 || $ex_jour > 31 ) $ex_jour = 1;
+                $mois_noms = array( 1 => 'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
+                    'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre' );
+                ?>
+                <div class="row g-2">
+                    <div class="col-5">
+                        <div class="input-group">
+                            <span class="input-group-text">Le</span>
+                            <input type="number" name="exercice_jour_debut" min="1" max="31" step="1"
+                                   value="<?php echo (int) $ex_jour; ?>"
+                                   class="form-control text-end <?php echo esc_attr( Gerance_Form::field_class( $errors, 'exercice_jour_debut' ) ); ?>">
+                        </div>
+                        <?php Gerance_Form::field_error( $errors, 'exercice_jour_debut' ); ?>
+                    </div>
+                    <div class="col-7">
+                        <select name="exercice_mois_debut"
+                                class="form-select <?php echo esc_attr( Gerance_Form::field_class( $errors, 'exercice_mois_debut', '' ) ); ?>">
+                            <?php foreach ( $mois_noms as $num => $lbl ) : ?>
+                                <option value="<?php echo (int) $num; ?>" <?php echo Gerance_Form::selected( $num, $ex_mois ); ?>>
+                                    <?php echo esc_html( ucfirst( $lbl ) ); ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <?php Gerance_Form::field_error( $errors, 'exercice_mois_debut' ); ?>
+                    </div>
+                </div>
+                <div class="form-text">
+                    Point de départ de la période annuelle de charges (l'année est ignorée).
+                    Ex. <strong>1<sup>er</sup> juillet</strong> pour un exercice de chauffe 01.07 → 30.06.
+                    Laisser au <strong>1<sup>er</sup> janvier</strong> pour un exercice civil.
+                    Les décomptes proposeront automatiquement cette période.
+                </div>
+            </div>
+
+            <div class="col-md-6">
+                <label class="form-label">Frais de gestion (%)</label>
+                <?php $fg_taux = isset( $immeuble['frais_gestion_taux'] ) ? (float) $immeuble['frais_gestion_taux'] : 1.5; ?>
+                <div class="input-group">
+                    <input type="text" name="frais_gestion_taux" inputmode="decimal"
+                           value="<?php echo esc_attr( rtrim( rtrim( number_format( $fg_taux, 2, '.', '' ), '0' ), '.' ) ); ?>"
+                           class="form-control text-end <?php echo esc_attr( Gerance_Form::field_class( $errors, 'frais_gestion_taux' ) ); ?>">
+                    <span class="input-group-text">%</span>
+                </div>
+                <?php Gerance_Form::field_error( $errors, 'frais_gestion_taux' ); ?>
+                <div class="form-text">
+                    Ajouté au décompte comme poste « Frais de gestion », calculé en pourcentage
+                    des charges récupérables de chaque bien. <strong>0</strong> pour désactiver.
+                </div>
+            </div>
         </div>
+    </div>
+
+    <?php
+    // Exercices explicites : repopulation POST > enregistrés > vide.
+    if ( isset( $exercices_post ) && ! empty( $errors ) ) {
+        $exercices_form = $exercices_post;
+    } elseif ( $action === 'modifier' && $id ) {
+        $exercices_form = Gerance_DB::get_exercices_immeuble( $id );
+    } else {
+        $exercices_form = array();
+    }
+    // Aperçu des exercices résolus (état enregistré) pour orienter la saisie.
+    $apercu = null;
+    if ( $action === 'modifier' && ! empty( $immeuble['id'] ) ) {
+        $apercu = array(
+            'etablir' => Gerance_DB::exercice_a_etablir( $immeuble ),
+            'courant' => Gerance_DB::exercice_courant_periode( $immeuble ),
+            'suivant' => Gerance_DB::exercice_suivant( $immeuble ),
+        );
+    }
+    $ap_fmt = function ( $p ) {
+        $j = (int) round( ( strtotime( $p['fin'] ) - strtotime( $p['debut'] ) ) / 86400 ) + 1;
+        $s = date( 'd.m.Y', strtotime( $p['debut'] ) ) . ' → ' . date( 'd.m.Y', strtotime( $p['fin'] ) );
+        $s .= $p['explicite'] ? ' · explicite' : ' · ancre';
+        if ( $j < 360 ) $s .= ' · ' . $j . " j (pont)";
+        return $s;
+    };
+    ?>
+    <div class="gerance-section">
+        <h2>Exercices de charges</h2>
+        <?php if ( $apercu ) : ?>
+        <div class="alert alert-light border small mb-3">
+            <div class="fw-semibold mb-1">État actuel (résolu)</div>
+            <div>N-1 · à établir : <code><?php echo esc_html( $ap_fmt( $apercu['etablir'] ) ); ?></code></div>
+            <div>N&nbsp;&nbsp; · en cours&nbsp;&nbsp;&nbsp;: <code><?php echo esc_html( $ap_fmt( $apercu['courant'] ) ); ?></code></div>
+            <div>N+1 · suivant&nbsp;&nbsp;&nbsp;: <code><?php echo esc_html( $ap_fmt( $apercu['suivant'] ) ); ?></code></div>
+        </div>
+        <?php endif; ?>
+
+        <p class="form-text mt-0">
+            Laisser <strong>vide</strong> pour suivre l'ancre ci-dessus, répétée chaque année (comportement par défaut).
+            Renseigner des exercices explicites pour <strong>recaler</strong> la période : l'exercice
+            <strong>en cours (N)</strong> peut faire <strong>moins de 12 mois</strong> (pont d'ajustement), et le dernier
+            exercice que vous posez <strong>(N+1)</strong> devient la norme récurrente ensuite. Les exercices doivent être
+            contigus et sans chevauchement.
+        </p>
+        <?php Gerance_Form::field_error( $errors, 'exercices' ); ?>
+
+        <table class="table table-sm align-middle gerance-ex-table">
+            <thead>
+                <tr>
+                    <th style="width:34%;">Libellé (facultatif)</th>
+                    <th style="width:28%;">Début</th>
+                    <th style="width:28%;">Fin</th>
+                    <th style="width:10%;"></th>
+                </tr>
+            </thead>
+            <tbody id="gerance-ex-tbody">
+                <?php foreach ( $exercices_form as $i => $ex ) : ?>
+                    <tr class="gerance-ex-row">
+                        <td><input type="text" name="ex[<?php echo (int) $i; ?>][libelle]"
+                                   value="<?php echo esc_attr( $ex['libelle'] ?? '' ); ?>"
+                                   class="form-control form-control-sm" placeholder="Ex. Pont de recalage"></td>
+                        <td><input type="date" name="ex[<?php echo (int) $i; ?>][date_debut]"
+                                   value="<?php echo esc_attr( $ex['date_debut'] ?? '' ); ?>"
+                                   class="form-control form-control-sm"></td>
+                        <td><input type="date" name="ex[<?php echo (int) $i; ?>][date_fin]"
+                                   value="<?php echo esc_attr( $ex['date_fin'] ?? '' ); ?>"
+                                   class="form-control form-control-sm"></td>
+                        <td class="text-center">
+                            <button type="button" class="btn btn-sm btn-outline-danger gerance-ex-remove" title="Supprimer">
+                                <i class="bi bi-x-lg"></i>
+                            </button>
+                        </td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+        <button type="button" class="btn btn-sm btn-outline-primary" id="gerance-ex-add">
+            <i class="bi bi-plus-lg"></i> Ajouter un exercice
+        </button>
+        <script>
+        (function(){
+            var tbody = document.getElementById('gerance-ex-tbody');
+            var addBtn = document.getElementById('gerance-ex-add');
+            if (!tbody || !addBtn) return;
+            function attach(tr){
+                var rm = tr.querySelector('.gerance-ex-remove');
+                if (rm) rm.addEventListener('click', function(){ tr.remove(); });
+            }
+            addBtn.addEventListener('click', function(){
+                var i = tbody.querySelectorAll('tr.gerance-ex-row').length;
+                var tr = document.createElement('tr');
+                tr.className = 'gerance-ex-row';
+                tr.innerHTML =
+                    '<td><input type="text" name="ex[' + i + '][libelle]" class="form-control form-control-sm" placeholder="Ex. Pont de recalage"></td>' +
+                    '<td><input type="date" name="ex[' + i + '][date_debut]" class="form-control form-control-sm"></td>' +
+                    '<td><input type="date" name="ex[' + i + '][date_fin]" class="form-control form-control-sm"></td>' +
+                    '<td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger gerance-ex-remove"><i class="bi bi-x-lg"></i></button></td>';
+                tbody.appendChild(tr);
+                attach(tr);
+            });
+            tbody.querySelectorAll('tr.gerance-ex-row').forEach(attach);
+        })();
+        </script>
     </div>
 
     <div class="gerance-section">
